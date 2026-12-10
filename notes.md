@@ -3,10 +3,10 @@
 Class **content**, tier **machines**, core, priority P0.
 Ported from **Modular Routers** `modularrouters` 13.2.7+mc1.21.1
 (<https://github.com/desht/ModularRouters>, **MIT**, rank 0), Minecraft Java
-1.21.1 NeoForge. Status: `ported-partial` — nineteen slices, gaps recorded below.
+1.21.1 NeoForge. Status: `ported-partial` — twenty slices, gaps recorded below.
 
 **Format since 2026-11-18: the Horizon SDK package** (`horizon-mod.toml` with `api = "0.2"`, one
-`src/lib.rs` `impl Hooks`, content at the package root), version **0.2.18** — 0.2.0 was the SDK
+`src/lib.rs` `impl Hooks`, content at the package root), version **0.2.20** — 0.2.0 was the SDK
 migration that superseded the closed `.hnmod` submission **PR #870**, 0.2.1 the review fixes, 0.2.2
 the recipe/loot repair of 2026-11-21, 0.2.3 the registered-module path of 2026-11-21, 0.2.4 the
 Speed/Stack upgrade items with the router's five upgrade slots, 0.2.5 the ranged Puller Mk2
@@ -18,7 +18,7 @@ vacuum's review fix (all on 2026-11-23), 0.2.15 the Placer Module (2026-11-23) a
 0.2.16 the Breaker Module and 0.2.17 the Extruder Module Mk1 (both 2026-11-24), 0.2.18 the
 re-cut at pin `11cd443` with `sender_module_3` re-measured and still
 `blocked(cross-level-capability)` (2026-12-10, slice 18 below), 0.2.19 the Detector Module
-(2026-12-10, slice 19 below). Pin: SDK
+(2026-12-10, slice 19 below), 0.2.20 the Extruder Module Mk2 (2026-12-10, slice 20 below). Pin: SDK
 nightly `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, horizon-mixins
 `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, game 26.3 (0.2.17 and earlier named
 `0a875da91dbbfdcb7ba8c42c11341aa229af51a`, retired: its assets answer 404; the package
@@ -2803,7 +2803,8 @@ Every family the jar carries, against what this port does with it. `tested` name
 | **Flinger Module (the Dropper Module with a velocity: the same filtered stack thrown the same way, given the module's saved speed, pitch and yaw)** | **tested** | E2E V — eight stone in a flinger's buffer with `dir=front` on an east-facing router at **speed 1** land as **eight stone in a column past the adjacent block** with the buffer **0**; the identical flinger at **speed 0** leaves them in the **adjacent** block, exactly as a dropper does (the speed differential); a `dir=up` flinger (base pitch 90°) throws them **above the router** with **none east**; a **pitch 90** throw on a horizontal aim goes straight up and back into the adjacent block with none in the far column; a **yaw 60** throw lands **north** of the row and none in it; and a flinger whose whitelist names dirt keeps all **8** and throws **0** (the filter); its readout is `modularrouters:flinger_module dir=front target=east fling=speed=1 pitch=0 yaw=0`; `runtime::tests` cover `fling_velocity` for every quadrant, the speed scale and zero, ±pitch, ±yaw, the router-facing base of a tilted up/down fling and the spawn point, `Flinger::validated` at every bound, at infinity and at NaN, the shared `pick_drop` rule, and the save round trip (an out-of-range save reads as the default triple); `support::tests` the readout and the save |
 | **Extruder Module Mk1 (a redstone arm: powered it places the buffer's block one further along its direction per operation, unpowered it breaks the last one with its saved pickaxe and collects the drops into the buffer; reach 16, up to 32 with Range Augments)** | **tested** | E2E Y — one stone in the buffer with a redstone block behind a north-facing router puts `minecraft:stone` at `(281,100,-1)` and leaves the buffer **0**; the same rig with **no signal**, with a **dirt whitelist** and with **`dir=none`** places nothing and keeps its one stone; at a forced distance of 1 a **stone-tier stick refuses diamond ore** while an iron pickaxe takes one diamond; removing the signal returns the block to **air** and puts **1 cobblestone** in the buffer; readout names `range=16 pickaxe=…`, and its three-ingredient recipe crafts in a real table with the breaker consumed and a stick control empty. `runtime::tests` cover the kind, the 16/32 range and its clamp, the power rule and both offsets; `support::tests` the readout |
 | **Detector Module (emits its saved redstone level from the router block while the buffer's item passes its filter; default 15 weak, `dir=none` fills every face)** | **tested** | E2E Z — a lamp on the output face of a north-facing router with eight stone buffered **lights**, the router reads `can_emit=true`; a wire pair beyond it reads **exactly power 15 then 14**; a **dirt whitelist** and an **empty buffer** leave their lamps **dark** (the differentials; the empty rig still advertises `can_emit=true`, as upstream's `onCompiled` sets it); a **strong 7** conducts through a stone block to read **exactly power 7** on the wire beyond it; its readout names `detect=15 weak` / `detect=7 strong`, and its recipe crafts in a real table with the comparator consumed and a stick control empty. `runtime::tests` cover the emission rule (the buffer's filter test, the empty buffer, `dir=none` filling every face, a later detector overwriting a face), `Detector::validated` (an out-of-range level discards the whole setting), the weak/strong direct-read answers, and the kind's no-Stack/no-Regulator limits; `support::tests` the readout line and the save round trip |
-| other modules not named above (`extruder_module_2`, `distributor`, `energy_distributor`, `energy_output`, `fluid`/`fluid_2`, `player`, `activator`, `creative`) | not ported (a foreign/other id is carried and shown, never run) | gap 1 |
+| **Extruder Module Mk2 (the Mk1 arm fed from a ghost-template buffer: powered it puts out camouflaged template frames per template entry — a non-block entry is a spacer — unpowered it takes its own frames back; range 32, up to 64)** | **tested** | E2E AA — a stone template (`/modularrouters template` slot 0) on a powered north-facing arm puts a `modularrouters:template_frame` at `(341,100,-1)` reading `{Name: "minecraft:stone"}` back through `/data get block`, with the buffer **empty**, the chest behind the frame still **8** and the template still `stone x1` after placing and withdrawing (copied, never consumed); a dirt template camouflages **dirt** (the template decides, read back the same way); no signal places nothing; a stick spacer steps over to a stone frame at `-2` with air at `-1`; `dir=none` places nothing; removing the signal takes the frame back to air; readout names `range=32 template=minecraft:stone x1`, and its recipe crafts in a real table with the chest consumed and a stick control empty. `runtime::tests` cover the kind, the 32/64 range and its clamp, and `extruder2_template` (slot order, count expansion, first-empty stop, range cap); `support::tests` the readout and the template save round trip (hole preserved) |
+| other modules not named above (`distributor`, `energy_distributor`, `energy_output`, `fluid`/`fluid_2`, `player`, `activator`, `creative`) | not ported (a foreign/other id is carried and shown, never run) | gap 1 |
 | **Placer Module (buffer → one block in the module's direction: the item's block form is written into a replaceable state, one item per placement, down to the module's regulation amount)** | **tested** | E2E W — eight stone in a placer's buffer with `dir=front` on a north-facing router become **one stone block** at `(x,100,-1)`, the buffer **7**, and every later operation is refused because the block is occupied (the artefact's one-destination rule; the brief's "buffer 0 after eight operations" is arithmetically impossible and was not coded as a claim); the identical placer with **no direction** places nothing (buffer 8, air unchanged), a buffer of **stick** places nothing (no block form, buffer 8), a whitelist naming **dirt** places nothing (buffer 8), a placer whose destination **already holds stone** places nothing (buffer 8, block unchanged), `dir=up` places **above** the router with none north (buffer 7), and a Regulator Augment at **3** refuses a buffer of exactly three (buffer 3, air) and places one of **four** (buffer 3, stone) — the buffer's floor; the **Stack Augment is refused on the module itself** and its rig still takes exactly one item for its one placement, which is the row that was `blocked(module-kind)` until this slice; its readout is `modularrouters:placer_module dir=front target=north`, with `regulate=3 augments regulator` once augmented; `runtime::tests` cover `pick_place` (one per operation, the floor at/below the count, the filter, the empty buffer and no count parameter), the kind and its augment limits (none of the Stack Augment, one Regulator), the direction (`dir=none` has no face) and the target block; `support::tests` the readout lines |
 | **Breaker Module (block → buffer: the block in the module's direction is broken with its saved pickaxe and the drops that pass the filter go into the buffer)** | **tested** | E2E X — ten rigs at x=241…268: iron on stone reads **air** with **1 cobblestone** in the buffer; a dirt whitelist leaves the stone and the buffer at 0; glass breaks to air for no drops (the artefact's no-drops + blacklist branch); a **Regulator Augment amount 4 with a buffer already at 4** breaks nothing (`amount > count` is required), while X1's empty buffer breaks; `MatchType BLOCK` with a stone filter breaks and a cobble filter refuses the same stone while `MatchType ITEM` does the opposite; a **stick** in the pickaxe slot is the artefact's `Tiers.STONE` fallback and refuses diamond ore (`incorrect_for_stone_tool`) while an iron pickaxe takes **1 diamond**; `dir=none` breaks nothing; its readout names `pickaxe=` and `match=`, its recipe crafts in a real table with the pickaxe consumed and a stick control empty, and J2 gives and reads back the item; `runtime::tests` cover `break_decision` (drop-pass, no-drop/whitelist, the block-item match, the empty-whitelist refusal), `break_allowed` (inbound floor at/below/above), `MatchType`'s serialized names and `tool_tier`'s stone fallback, `support::tests` the readout and the saved settings |
 | **Speed Upgrade + Stack Upgrade items, and the router's five upgrade slots** (insert rules, per-slot limits, removal, the save) | **tested** | E2E L — right-click install changes `2 item(s) every 20 ticks` and a per-step `+2` against an un-upgraded router's `+1`; one Speed → `18 ticks`, four → `12 ticks`; a 360-tick window delivers 60 against 18; `upgrade … remove` hands the item back and the readout follows; a 5 × 9-speed save is `45 speed` at the 2-tick floor and a sixth upgrade is refused; a tagged upgrade this build does not run is refused; the slots survive a relaunch; `runtime::tests` cover the limits, the cut-to-five read and the carried foreign id |
@@ -2814,9 +2815,9 @@ Every family the jar carries, against what this port does with it. `tested` name
 | **Range Up/Down Augments and a module's four augment slots** (one kind per slot, the module's own per-augment limit, removal, the saved entry) | **tested** | E2E N — a Mk2 whose target is **14** blocks out moves nothing at `range=12` and **exactly one item per operation** after four Range Up augments (installed by sneak right-click) take it to `range=16`; one Range Down augment on a **12**-block target freezes the pull at `range=11` and comes back to the inventory when removed; a Sender Mk1's twelve-block scan only starts delivering at `range=16` with eight Range Up augments; a Range augment is refused on a module that is not ranged; a saved slot of fifteen reads as twelve (`range=24`, the hard maximum) and a fifth slot is cut; the augments survive a relaunch; `runtime::tests` cover the limits (12/11 for the Mk2, 8/7 for the Sender, 0 for the Mk1), the one-kind-per-slot rule, the carried foreign id and the capped read |
 | the three augment items and the five augment recipes (core, Range Up, Range Down, and the two conversions) | tested | E2E N1 (three items given and read back, the `augments` tag lists both) and J1 (each crafts its declared id and count ×4/×4/×4/×1/×1 in a real table, the grid empties, the distinctive ingredient is consumed, two wrong-ingredient controls craft nothing) → **now five items and seven recipes** with the Stack and Regulator Augments (below) |
 | **the Stack Augment and the count one operation moves** (`CompiledModule.getItemsPerTick`: `n > 0 ? min(1 << n, 64) : router`) | **tested** | E2E O — a Mk1 whose router holds one Stack Upgrade (`2 item(s) every 20 ticks`) and whose module holds two Stack Augments moves **exactly 4** per operation (7 operations, +4 each; a multiplying augment would move 8 and `sample_steps` fails on any other delta), the identical module with **no** upgrade moves **4 as well** while the plain Mk1 beside them moves **1**, a seventh augment in the slot is refused, six augments read `items=64` and one operation empties a 64-strong chest into the one-slot buffer, the count reads back after a relaunch and it moves four again; `runtime::tests` cover the override (4 not 8, 4 not 1), the 64 cap, the six-per-slot limit and the capped saved count; the Stack Augment's recipe and item are in N1/J1 |
-| the Stack Augment's `getMaxAugments = 0` modules (Detector, both Extruders, Breaker, Placer, both Fluid modules) | **the Placer (E2E W5), the Breaker (E2E X) and the Detector (slice 19) are implemented**; the other four are `blocked(module-kind)` — unit-tested only | E2E W5: `/modularrouters augment 213 100 0 0 add stack` answers `Modular Router: module 0 does not take a stack augment`, the module's line keeps no `augments` segment, and its rig still takes exactly one item per placement (buffer 7 after two operations — a wrongly accepted augment's 2 would read 6). `runtime::tests::a_stack_augment_takes_six_per_slot_and_none_on_the_modules_that_count_no_items` still asserts all seven ids, and slice 19's `a_detector_takes_no_stack_or_regulator_augment` asserts the refusal on the Detector kind the game now runs; the Extruder Mk2 and both Fluid modules are gap 1, so no module in game can show their refusal yet |
+| the Stack Augment's `getMaxAugments = 0` modules (Detector, both Extruders, Breaker, Placer, both Fluid modules) | **the Placer (E2E W5), the Breaker (E2E X), the Detector (slice 19) and both Extruders (slices 17 and 20) are implemented**; the other two (both Fluid modules) are `blocked(module-kind)` — unit-tested only | E2E W5: `/modularrouters augment 213 100 0 0 add stack` answers `Modular Router: module 0 does not take a stack augment`, the module's line keeps no `augments` segment, and its rig still takes exactly one item per placement (buffer 7 after two operations — a wrongly accepted augment's 2 would read 6). `runtime::tests::a_stack_augment_takes_six_per_slot_and_none_on_the_modules_that_count_no_items` still asserts all seven ids, slice 19's `a_detector_takes_no_stack_or_regulator_augment` asserts the refusal on the Detector kind the game now runs, and slice 20's `an_extruder_mk2_is_a_ranged_module_with_the_artefacts_range` runs the Mk2 kind (its no-Stack limit is the same id list); both Fluid modules are gap 1, so no module in game can show their refusal yet |
 | **the Regulator Augment and a module's saved regulation amount** (`getRegulationAmount`: the amount only with the augment; `findItemToPull` refuses an operation that would drop the source below it; `CompiledSenderModule1.execute` tops the **target** up to it) | **tested** | E2E P — a Mk1 whose chest holds twelve stone, with the augment (installed by sneak right-click) and `/modularrouters regulate … 3`, ends with **nine in its buffer and three in the chest**; the identical rig with no augment empties the chest into its buffer (**12 / 0**, the differential), `regulate` is refused on a module without the augment, and a chest of **exactly three is never touched** (the boundary); the amount is named `regulate=3` only with the augment and survives the save; **and on a sender the same amount is the target's floor** — E2E S: a Mk1 sending into a chest of six with an amount of ten adds **exactly four and stops** (chest 10, buffer 4), the identical Mk1 with **no** augment empties all eight into it (**14 / 0**, the differential), a chest already holding the amount takes **nothing** (**10 / 8**, the boundary), a Sender Mk2 with the same amount and a selected chest does the same (**10 / 4**), and re-setting the amount answers that it is already set; `runtime::tests` cover the whole-operation rule (`6 − 4 < 3` refuses), the two-slot total, `keep = 0`, the send quota (`0`, `4`, the items cap, `0` at the amount) and the one-per-slot limit with none on the Detector/Extruder Mk2; `support::tests` cover the saved amount and the readouts on both halves |
-| the Regulator Augment's `getMaxAugments = 0` half (the Detector and the Extruder Mk2) | the Detector half is unit-tested at the implemented kind (slice 19); the Extruder Mk2 half stays `blocked(module-kind)` (the **one-fits** half is shown on the Placer in E2E W8/W9) | `runtime::tests::a_regulator_augment_fills_one_slot_and_none_on_the_detector_and_the_second_extruder` asserts the two ids take none (and every other id, including a carried one, takes one), and slice 19's `a_detector_takes_no_stack_or_regulator_augment` asserts the refusal on the Detector module itself; the Extruder Mk2 is gap 1, so no module in game can show its refusal. E2E W8/W9 installs one on a placer and its amount is the buffer's floor |
+| the Regulator Augment's `getMaxAugments = 0` half (the Detector and the Extruder Mk2) | both halves are unit-tested at the implemented kinds (Detector slice 19, Extruder Mk2 slice 20) (the **one-fits** half is shown on the Placer in E2E W8/W9) | `runtime::tests::a_regulator_augment_fills_one_slot_and_none_on_the_detector_and_the_second_extruder` asserts the two ids take none (and every other id, including a carried one, takes one), and slice 19's `a_detector_takes_no_stack_or_regulator_augment` asserts the refusal on the Detector module itself; the Extruder Mk2's refusal rides the same id list its kind test now runs. E2E W8/W9 installs one on a placer and its amount is the buffer's floor |
 | the other 7 augments (Mimic, Pickup Delay, Redstone, Fast Pickup, Filter Round Robin, Pushing, XP Vacuum) | not ported (a tagged augment is carried inertly, one per slot, and its saved count is kept) | gap 3 |
 | the router screen and every module screen | not ported | gap 4 (commands + a right-click readout stand in) |
 | item beams, particles, sounds | not ported | gap 5 |
@@ -2890,8 +2891,13 @@ binary does not list the port's own tests.
    filter decides both the placement and the drops; `dir=none` has no arm. Only
    `RedstoneBehaviour.ALWAYS` (the artefact's default) runs — HIGH/LOW/PULSE need
    the module screen (gap 4/6). The block is placed at its default state, not by
-   the item's `useOn` (the Placer's deviation). **`extruder_module_2`** (a template
-   buffer of ghost blocks) remains a gap.
+   the item's `useOn` (the Placer's deviation). **`extruder_module_2` ships**
+   (slice 20, E2E AA): the same arm fed from its nine-slot ghost template
+   (`/modularrouters template`) instead of the buffer — powered it puts out a
+   camouflaged `template_frame` per template entry (a non-block entry is a
+   spacer), unpowered it takes its own frames back, and neither the buffer
+   nor any container is read. The frame's camouflage does not render as the
+   template block at this pin (no model-data hook; recorded in slice 20).
    **`detector_module` ships** (slice 19, E2E Z): while the buffer's item
    passes its filter it emits its saved level (default 15, weak; `/modularrouters
    detector <pos> <slot> <level> <weak|strong>`) from the router block in its
@@ -2974,13 +2980,16 @@ binary does not list the port's own tests.
    upstream's `min(1 << n, 64)` override and its six-per-slot limit; its
    `getMaxAugments = 0` half (the Detector, both Extruders, the Breaker, the
    Placer and both Fluid modules) is **shown in game on the Placer since slice 15
-   (E2E W5) and on the Breaker since slice 16 (E2E X)**; the other five kinds are unit-tested and `blocked(module-kind)` —
-   they are gap 1, so no module in game can show those refusals yet.
+   (E2E W5) and on the Breaker since slice 16 (E2E X)**; the other three kinds
+   (Detector, both Extruders) shipped in slices 17/19/20 with their refusals
+   unit-tested at the implemented kinds, and the two Fluid kinds remain
+   unit-tested and `blocked(module-kind)` — no module in game can show their
+   refusals yet.
    **The Regulator Augment ships** (slice 8, E2E P) with the module's saved
    `regulate` amount and upstream's whole-operation rule ("the source must still
    hold at least N after the take"); its `getMaxAugments = 0` half (the Detector
-   and the Extruder Mk2) is unit-tested and `blocked(module-kind)` for the same
-   reason, while its **one-fits** half is shown on the Placer (E2E W8/W9). The
+   and the Extruder Mk2) is unit-tested at both implemented kinds (slices 19
+   and 20), while its **one-fits** half is shown on the Placer (E2E W8/W9). The
    regulator's other upstream users (the Dropper, the Vacuum and the
    Extruders and Fluid modules) are gap 1.
 4. **GUI**: the router screen (module/upgrade/buffer slots, redstone/eco
@@ -3525,25 +3534,200 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Package 0.2.19: **180,875 B**, SHA-256 `93e1e8c0d71c2d84b7e2dc8b137d5f331124c45918806acf4a4c2072f9ddf5e4`,
 146 entries, no `Cargo.lock`.
 
+## Slice 20 (2026-12-10) — the Extruder Module Mk2: the template buffer exists (0.2.20)
+
+Slice chosen from this file's own `## Next slice` — gap 1's `extruder_module_2`, gauged first on
+the ghost-template save shape, with `blocked(template-buffer)` as the brief's stop if the save
+could not be expressed. Tier fit: **machines**, the ledger row — a second buffer of saved ghost
+items beside the router's own, one carried item, the template-frame block and the tick; no new
+renderer. **The gauge came back expressible**, so the slice implements. One brief premise was
+wrong and was not coded, as in slices 17 and 19: the brief's rig (a chest of eight stone as the
+source the template is copied from, the destination reading `minecraft:stone`, a dirt template
+leaving air by filter) is not what the jar does — there is no chest, no filter test and no real
+block. The artefact won; the corrected assertion is phase AA below.
+
+**The measurement** (`../_shared/evidence/modularrouters/extruder2/template-buffer-gauge.log`,
+pin `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, upstream `a26024345ee5d565bb79bf48e5a7fe37a27bba90`,
+re-cloned for this slice): `CompiledExtruderModule2` extends the Mk1 arm (power
+`RedstoneBehaviour.ALWAYS`, distance per face in `ExtruderDist`, config range
+`extruder2BaseRange`/`extruder2MaxRange` = **32/64**, the patchouli book's 24/48 stale as the Mk1
+book's was). Its template is nine ghost item slots on the module item
+(`EXTRUDER2_TEMPLATE` component, `Extruder2ModuleMenu.TemplateHandler`): slots expand in order,
+each to its count, stopped by the first empty slot and capped at the range
+(`TemplateHandler.toTemplate`). Powered, a block entry places a **`template_frame`** block
+(`BlockUtil.tryPlaceBlock`: replaceable only) whose block entity is set to camouflage as the
+entry's block (`TemplateFrameBlockEntity.setCamouflage`, saved as `CamouflageName` =
+`NbtUtils.writeBlockState` plus a `Mimic` flag); a non-block entry is a spacer the arm steps
+over. Unpowered, the distance shrinks unconditionally and the block is removed only when it is
+air, a template frame or a liquid (`okToBreak`). No buffer, filter, regulation amount, pickaxe
+(the Mk2 is not an `IPickaxeUser`) or container is ever read. The frame has no item and no loot
+table in the jar (it drops nothing). The port's surface carries all of it: a module entry holds
+arbitrary tag keys (the Flinger/Detector/Augments precedents — the ghost list is
+`[{item, count}]` compounds), a neighbour block entity is written with the same
+`merge_data` `edit_router` uses, the frame's block handle comes from `block_key`, and
+`/data get block` reads the camouflage back in game (the pattern
+`apothic_spawners`' e2e uses). What the pin does **not** have is the camouflage *rendering*:
+`surface.json` (819 hooks) has 0 `camouflage`/`model_data` hits, so the frame renders as a
+frame — a recorded deviation, in the Placer's default-state class.
+
+### The artefact's rule, re-read
+
+| upstream | what it says | used for |
+|---|---|---|
+| `logic/compiled/CompiledExtruderModule2.execute` | extend only while powered (`shouldExtend`, Mk1's) and `distance < template.size()`; block entry → place frame + camouflage, non-block → spacer `distance++`; retract: `distance--` first, remove only air/frame/liquid | `extruder2_operation`, `extruder2_template` |
+| `container/Extruder2ModuleMenu.TemplateHandler.toTemplate(range)` | slots in order, first empty stops, each expands its count, capped at range; 9 slots (`TEMPLATE_SLOTS`) | `extruder2_template`, `TemplateSlot` (count clamped 1–64) |
+| `config/CommonConfig` `extruder2BaseRange/MaxRange` | **32 / 64** | `EXTRUDER2_BASE_RANGE`/`MAX_RANGE`, `extruder2_range` |
+| `block/tile/TemplateFrameBlockEntity` `saveAdditional` | `CamouflageName` = blockstate tag of the template block's default state (AXIS/FACING adjusted upstream), `Mimic` bool | `camouflage_frame` writes `{Name}` (default state, the Placer deviation) + `Mimic: 0` |
+| `item/module/ExtruderModule2.java` | `IRangedModule` only (no pickaxe); template on the item; `Mimic` augment sets `extendedMimic` | readout names `range=`/`template=` and no pickaxe; mimic stays gap 3 |
+| jar `ModBlocks.TEMPLATE_FRAME` + no loot table | `registerNoItem`, `noOcclusion`, drops nothing | `template_frame` block def (`item: false`, no loot file), lang, model/texture carried |
+| `data/.../recipe/extruder_module_2.json` | shapeless `blank_module` + `c:chests/wooden` → **1** | the carried recipe (`minecraft:chest`, gap 10 as elsewhere) |
+
+### How it works here
+
+- **`src/runtime.rs`** — `ModuleKind::Extruder2` (ranged 32/64, no Stack, no Regulator, as its
+  id already had in both lists); `TemplateSlot { item, count }` with the 1–64 clamp; the
+  module's `template: [Option<TemplateSlot>; 9]` (a hole is kept: it ends expansion);
+  `extruder2_template(slots, range)` (upstream's expansion+caps); `extruder2_range`.
+- **`src/support.rs`** — the template rides in the module entry as `Template: [{item, count}]`
+  (empty compounds for holes, no key when all empty); `/modularrouters template <pos> <slot>
+  <index> <count> <item|none>` writes one slot (the item last: the pin's `text` argument reads
+  to end-of-line, so an integer after it is never parsed — measured in game, see below);
+  `extruder2_operation` reuses the Mk1's power read, `ExtruderState` and offsets: spacer →
+  `distance += 1` only; block entry → replaceable check, `set_block` the frame, then
+  `camouflage_frame` merges `{CamouflageName: {Name}, Mimic: 0}` onto the frame's block
+  entity; retract → `distance -= 1` first, remove only air/frame/liquid. The frame's block
+  entity type is declared in `declare` beside the router's. The readout names
+  `template=<item> x<count>,…` (`template=none` when empty).
+- **Content** — `template_frame` block (stone template, `item: false`, no loot table, jar
+  model/texture/blockstate), the Mk2 item (definition, jar model/texture), its shapeless
+  recipe, `modules` tag entry, lang (`Extruder Module Mk2`, `Template Frame`) and creative tab.
+
+### Deviations, stated
+
+- **The frame does not render as its camouflage.** Upstream's client substitutes the
+  camouflaged block's model (`ModelData`); `surface.json` has no camouflage/model-data hook
+  (0 hits), and `block_entity_submit`+`draw_block` is client work beyond this slice (gap 5
+  family). A player sees frame blocks where upstream shows the template blocks; the saved
+  camouflage and every server behaviour are the jar's. The camouflage orientation adjustment
+  (AXIS/FACING of the entry's block) is likewise the Placer's: the tag names the default state.
+- **Slots hold ids and counts, not component patches** (upstream's ghosts are full stacks):
+  a template entry for a component-carrying item camouflages its plain block. The buffer's
+  gap 7 class.
+- **The GUI's render-shape refusal is not reproduced**: upstream refuses a template item whose
+  block does not render as a model; the command accepts any item (a non-block item is a
+  spacer, exactly as upstream's compiled half treats it — only the screen's filter is missing,
+  gap 4).
+- **The Mimic Augment and entity pushing are not ported** (gap 3; the Mk1's omission of
+  `tryPushEntities` stands for both, config `extruderPushEntities` default true upstream).
+  Sounds are gap 5, as everywhere here.
+- **Harness finding worth recording:** the first green attempt put `<count:integer>` *after*
+  `<item:text>` in the usage and the pin answered `Incorrect argument for command` at the
+  count — its `text` argument reads to the end of the line (every existing usage ends in
+  `text`). The usage now ends `<count:integer> <item:text>`. The unit grammar test cannot see
+  this; the in-game red caught it. Also recorded: `tools/e2e.sh`'s `count()` died in jq on a
+  null `.slots` when a ctl reply under load carried none (`EXIT:5`, no FAIL line) — it now
+  reads `(.slots // [])`, failing the caller's assertion instead (the run that found it was
+  phase P, untouched code).
+
+### TDD, in the order the ruling asks for
+
+**Red, unit** — the kind/range test, the template-expansion test and the two support tests
+(readout line, save round trip with a hole) written before any of the names existed
+(`extruder2/slice20-test-red.log`, **37 errors**, exit 101).
+
+**Red, in game** — phase AA written first and run on the shipped **0.2.19** game
+(`modularrouters-e2e/e2e-red-extruder2.log`):
+
+```
+== AA: the Extruder Mk2 — a camouflaged frame from the ghost template ==
+  Unknown module 'modularrouters:extruder_module_2': …
+FAIL: expected the reply to say 'Modular Router: modularrouters:extruder_module_2 in slot 0'
+EXIT:1
+```
+
+Then the minimal implementation, then the same phase green.
+
+### In game, at 11cd443 (`tools/e2e.sh`, full leg `modularrouters-e2e/e2e-launcher-0.2.20.log`)
+
+```
+== AA: the Extruder Mk2 — a camouflaged frame from the ghost template ==
+  AA1 (stone template, powered): block modularrouters:template_frame, camo [341, 100, -1 has the following block data: {Name: "minecraft:stone"}], buffer 0 stone, chest 8 stone
+  AA2 (dirt template, powered):  block modularrouters:template_frame, camo [344, 100, -1 has the following block data: {Name: "minecraft:dirt"}]
+  AA3 (no signal):               block minecraft:air
+  AA4 (stick spacer + stone):    -1 minecraft:air, -2 modularrouters:template_frame, camo [350, 100, -2 has the following block data: {Name: "minecraft:stone"}]
+  AA5 (dir=none, powered):       block minecraft:air
+  AA1 after withdraw:            block minecraft:air
+  extruder Mk2: a blank module and a chest, shapeless -> {"count": 1, "item": "modularrouters:extruder_module_2", "slot": 200}
+PASS: … EXIT:0
+```
+
+**Why the assertions can fail.** (1) The 0.2.19 run above refuses the install (`EXIT:1`).
+(2) **AA2 is the differential**: the identical powered arm with a dirt template puts out a
+dirt-camouflaged frame, so the stone at AA1 is the template's, not a hardcoded block — proved
+by `/data get block` readback (`{Name: "minecraft:stone"}` vs `{Name: "minecraft:dirt"}`), not
+by block state alone, since both rigs read `template_frame`. (3) **AA1's chest still holds 8
+and its buffer 0, and its template still reads `stone x1` after placing and after withdrawing**:
+the arm reads no container and no buffer, and copies its template without consuming it (the
+brief's "copied, never consumed", proved on the artefact's own terms). (4) **AA3/AA5** are the
+power and direction halves of the Mk1 arm the Mk2 inherits. (5) **AA4** is the spacer rule: a
+stick entry steps over, so the stone frame stands one further out with air between. (6) The
+withdrawal proves the retract half: signal removed, frame back to air, template unchanged.
+`SELFTEST=extruder2` inverts AA1's frame assertion (`FAIL: SELFTEST: the powered extruder Mk2
+placed a frame, so the check is alive`, `EXIT:1`,
+`modularrouters-e2e/e2e-selftest-extruder2-0.2.20.log`), and the unmodded control game in the
+same leg knows neither block nor item. No screenshot oracle in this leg (assertions are
+block-state and `/data get block` readings through `ctl`); nothing visual is claimed — and
+with the render deviation above, there is nothing visual to claim yet.
+
+### Ladder (every compile step in a `build-slot.sh` lease, `CARGO_INCREMENTAL=0`; the launcher game build ran `BUILD_LOCAL=1`, as every slice's has — it drives the local launcher cache the remote runner cannot)
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| gauge | upstream Mk2/template/frame read + port surface inventory | template save expressible; verdict: implement (artefact shape, brief premise corrected) | `extruder2/template-buffer-gauge.log` |
+| red, unit | `cargo test --offline` before the names existed | **37 errors**, exit 101 | `extruder2/slice20-test-red.log` |
+| red, in game | `tools/e2e.sh` phase AA on the **0.2.19** game | `Unknown module 'modularrouters:extruder_module_2' …`, `FAIL`, `EXIT:1` | `modularrouters-e2e/e2e-red-extruder2.log` |
+| tests | `cargo test --offline` | **107 passed**, 0 failed | `extruder2/slice20-test.log` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, **0 warnings** | `extruder2/slice20-clippy.log` |
+| format | `rustfmt --edition 2024 src/{lib,support,runtime}.rs` + `cargo fmt --check` | exit 0 | `extruder2/slice20-fmt.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` (twice) | second build `cmp`-identical, **189,539 B** | `extruder2/slice20-build.log`, `slice20-build-second.log` |
+| registry check | `cargo horizon-mod check modularrouters.hmod` | `modularrouters 0.2.20 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, exit 0 | `extruder2/slice20-check-fits.log` |
+| fits the pin | `… fits modularrouters.hmod --build 11cd443…` | `11cd443  made for`, exit 0; **155 entries**, no `Cargo.lock` | `extruder2/slice20-check-fits.log` |
+| gate | `python3 ports/tools/verify-sdk-package.py modularrouters` | **1/1**, exit 0 | this session |
+| manifest bump | `launcher-game.sh build modularrouters` | `Compiling modularrouters (1 of 1)`; `native build … on 11cd443: modularrouters 0.2.20` | `extruder2/slice20-launcher-build.log` |
+| the leg | `tools/e2e.sh` (full, phases A–AA, J1–J4, K, L) | **PASS** + `EXIT:0` | `modularrouters-e2e/e2e-launcher-0.2.20.log` |
+| the counterfactual | `SELFTEST=extruder2 ONLY=Y tools/e2e.sh` | `FAIL: SELFTEST: the powered extruder Mk2 placed a frame…` + `EXIT:1` | `modularrouters-e2e/e2e-selftest-extruder2-0.2.20.log` |
+| the logs | `check-e2e-logs.py modularrouters --strict` and `… modularrouters-e2e --strict` | exit 0 (8/8 and 86/86) | this session |
+
+Evidence hygiene note: `repin-11cd443/e2e-selftest.log` was again a one-line build-slot stub
+(bytes identical to slice 19's preserved `repin-selftest-launch-note.txt`); renamed to
+`e2e-selftest-stub.txt` so the strict tail check reads verdicts only (nothing fabricated).
+And `craft_check.py`'s printed recipe/control counts lagged the actual checks by one since
+slice 18 (25 printed, 26 run at 0.2.19); they now print the actual **27 / 20**.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-port
+
+Package 0.2.20: **189,539 B**, SHA-256 `ffaa2127d76f2a5dcff07f8681999e1fb1b28561330b65d2fd6202f289e09402`,
+155 entries, no `Cargo.lock`.
+
 ## Next slice
 
-Gap 1's `extruder_module_2` (the template-buffer extruder), from the gap list:
-*"**Modules**: … `extruder_1`/`_2` …"* with **`extruder_module_1` shipped** (slice 17) and
-**`extruder_module_2`** (a template buffer of ghost blocks) the remaining extruder.
-Tier fit: **machines** — a second buffer of saved ghost blocks beside the router's own,
-one carried item and the tick; no new machine or renderer. Gauged first on the two
-surfaces it needs: a placeable ghost-block list in the module's saved entry (the
-Extruder Mk1's `ExtruderDist` and the Placer's write path show the shape) and a
-copy-from-template operation with no stack augment (both Extruders take none). The
-in-game assertion that would prove it: install an extruder Mk2 `dir=front` (north) on a
-router facing north with a template holding one stone block, a source chest of eight
-stone at `(x,100,-2)` and air at `(x,100,-1)`; after enough operations assert the block
-at `(x,100,-1)` reads `minecraft:stone`, the chest still holds **8** (the template is
-copied, never consumed), the router's buffer reads **empty**, and a template holding
-dirt leaves `(x,100,-1)` air (the filter differential) — with `SELFTEST=extruder2`
-inverting the placed-block assertion to `FAIL`/`EXIT:1`. If the ghost-template save
-cannot be expressed, stop `blocked(template-buffer)` with that measurement instead of
-shipping an inert item.
+Gap 1's **`distributor_module`**, from the gap list: *"**Modules**: …
+`extruder_1`/`_2` …"* with both extruders shipped (slices 17 and 20) and the
+distributor the next transfer family. Tier fit: **machines** — it is a targeted
+sender/puller variant (`CompiledDistributorModule extends CompiledSenderModule2` with a
+saved strategy and a target *list*, where this port's `Target` is one block), so it rides
+the sender's ITEMS path and the module save; no new machine or renderer. Gauged first on
+the target-list save shape (a list of `Target` compounds beside the single `Target` the
+Mk2s carry) and the strategy default read from the jar (`DistributorSettings`), with
+`blocked(target-list)` as the stop if the list cannot be expressed. The in-game assertion
+that would prove it: a distributor with two selected chests, eight stone in the buffer,
+after enough operations assert both chests' counts match the jar's default strategy
+(read back through `ctl container`, never the absence of an error), the buffer empty, a
+single-target Sender Mk2 beside it delivering only to its own chest (the differential),
+and `SELFTEST=distributor` inverting the first chest's count assertion to
+`FAIL`/`EXIT:1`. The energy and fluid families stay behind their router-side buffers
+(neither exists in this port yet — gaps 2/6), and `activator` behind the pin's missing
+callable item-`useOn` (the Placer's recorded deviation).
 
 ### Historical (superseded) next-slice text
 

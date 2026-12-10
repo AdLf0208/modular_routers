@@ -63,6 +63,14 @@ pub const VACUUM_MAX_RANGE: i32 = 12;
 pub const EXTRUDER1_BASE_RANGE: i32 = 16;
 /// `CommonConfig.module.extruder1MaxRange`: up to 32 with Range Augments.
 pub const EXTRUDER1_MAX_RANGE: i32 = 32;
+/// `CommonConfig.module.extruder2BaseRange`: the Extruder Mk2 arm starts at 32
+/// blocks. The patchouli book's 24 is stale; the shipped config says 32.
+pub const EXTRUDER2_BASE_RANGE: i32 = 32;
+/// `CommonConfig.module.extruder2MaxRange`: up to 64 with Range Augments.
+pub const EXTRUDER2_MAX_RANGE: i32 = 64;
+/// `Extruder2ModuleMenu.TEMPLATE_SLOTS`: the Mk2's ghost-template buffer has
+/// nine slots, each holding a stack count of one item.
+pub const EXTRUDER2_TEMPLATE_SLOTS: usize = 9;
 /// `FlingerModule.MIN_SPEED` / `MAX_SPEED`: the speed a flinger's item leaves
 /// with, in blocks per tick (`Vec3.scale(speed)` on the unit aim vector).
 pub const FLINGER_MIN_SPEED: f32 = 0.0;
@@ -333,6 +341,10 @@ pub enum ModuleKind {
     /// buffer's item one block further out while the router is powered and breaks
     /// the last block it placed while it is not, with the Breaker's pickaxe.
     Extruder1,
+    /// `modularrouters:extruder_module_2`: the Mk1 arm placing camouflaged
+    /// template frames from its own ghost-template buffer instead of the
+    /// router's buffer.
+    Extruder2,
     /// `modularrouters:detector_module`: emits a redstone signal in its
     /// direction while the buffer's item passes its filter.
     Detector,
@@ -352,6 +364,7 @@ impl ModuleKind {
     pub const PLACER: &'static str = "modularrouters:placer_module";
     pub const BREAKER: &'static str = "modularrouters:breaker_module";
     pub const EXTRUDER1: &'static str = "modularrouters:extruder_module_1";
+    pub const EXTRUDER2: &'static str = "modularrouters:extruder_module_2";
     pub const DETECTOR: &'static str = "modularrouters:detector_module";
 
     /// The kind an item id names: one of the modules this port runs, or a
@@ -370,6 +383,7 @@ impl ModuleKind {
             Self::PLACER => ModuleKind::Placer,
             Self::BREAKER => ModuleKind::Breaker,
             Self::EXTRUDER1 => ModuleKind::Extruder1,
+            Self::EXTRUDER2 => ModuleKind::Extruder2,
             Self::DETECTOR => ModuleKind::Detector,
             other => ModuleKind::Registered(other.to_string()),
         }
@@ -391,6 +405,7 @@ impl ModuleKind {
                 | ModuleKind::Placer
                 | ModuleKind::Breaker
                 | ModuleKind::Extruder1
+                | ModuleKind::Extruder2
                 | ModuleKind::Detector
         )
     }
@@ -426,6 +441,7 @@ impl ModuleKind {
             ModuleKind::Placer => Self::PLACER,
             ModuleKind::Breaker => Self::BREAKER,
             ModuleKind::Extruder1 => Self::EXTRUDER1,
+            ModuleKind::Extruder2 => Self::EXTRUDER2,
             ModuleKind::Detector => Self::DETECTOR,
             ModuleKind::Registered(item) => item,
         }
@@ -441,6 +457,7 @@ impl ModuleKind {
             ModuleKind::SenderMk2 => Some(SENDER2_BASE_RANGE),
             ModuleKind::Vacuum => Some(VACUUM_BASE_RANGE),
             ModuleKind::Extruder1 => Some(EXTRUDER1_BASE_RANGE),
+            ModuleKind::Extruder2 => Some(EXTRUDER2_BASE_RANGE),
             ModuleKind::PullerMk1
             | ModuleKind::Void
             | ModuleKind::Dropper
@@ -461,6 +478,7 @@ impl ModuleKind {
             ModuleKind::SenderMk2 => Some(SENDER2_MAX_RANGE),
             ModuleKind::Vacuum => Some(VACUUM_MAX_RANGE),
             ModuleKind::Extruder1 => Some(EXTRUDER1_MAX_RANGE),
+            ModuleKind::Extruder2 => Some(EXTRUDER2_MAX_RANGE),
             ModuleKind::PullerMk1
             | ModuleKind::Void
             | ModuleKind::Dropper
@@ -662,6 +680,29 @@ impl Default for Detector {
     }
 }
 
+/// One ghost slot of an Extruder Mk2's template buffer
+/// (`Extruder2ModuleMenu.TemplateHandler`): an item id and how many copies of
+/// it the arm puts out. Upstream holds a ghost `ItemStack` in the module
+/// item's `EXTRUDER2_TEMPLATE` component; this port holds the id and count in
+/// the module's saved entry, like the Flinger's and Detector's settings, so a
+/// slot's component patch is not carried.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateSlot {
+    pub item: String,
+    pub count: u32,
+}
+
+impl TemplateSlot {
+    /// A ghost slot holding `count` copies of `item`, its count clamped to a
+    /// stack's bounds (one to a full stack of 64).
+    pub fn new(item: impl Into<String>, count: u32) -> Self {
+        Self {
+            item: item.into(),
+            count: count.clamp(1, 64),
+        }
+    }
+}
+
 /// One face's detector output: the level it emits and whether that emission
 /// is strong (which is also what the direct read answers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -740,6 +781,10 @@ pub struct Module {
     /// `DetectorSettings`: the level and strength a Detector Module emits,
     /// carried by every module and read only by that kind.
     detector: Detector,
+    /// An Extruder Mk2's ghost-template buffer (`EXTRUDER2_TEMPLATE`), carried
+    /// by every module and read only by that kind. A hole in the middle is
+    /// kept: expansion stops at the first empty slot.
+    template: [Option<TemplateSlot>; EXTRUDER2_TEMPLATE_SLOTS],
 }
 
 impl Module {
@@ -754,6 +799,7 @@ impl Module {
             flinger: Flinger::DEFAULT,
             breaker: Break::default(),
             detector: Detector::DEFAULT,
+            template: std::array::from_fn(|_| None),
         }
     }
 
@@ -813,6 +859,35 @@ impl Module {
     /// Set the saved detector settings (the module screen's two fields).
     pub fn set_detector(&mut self, detector: Detector) {
         self.detector = detector.validated();
+    }
+
+    /// The module's ghost-template buffer (an Extruder Mk2's nine slots); all
+    /// empty on a module that is not one, where it is inert.
+    #[must_use]
+    pub fn template(&self) -> &[Option<TemplateSlot>; EXTRUDER2_TEMPLATE_SLOTS] {
+        &self.template
+    }
+
+    /// The same module saving `template` as its ghost-template buffer.
+    #[must_use]
+    pub fn with_template(
+        mut self,
+        template: [Option<TemplateSlot>; EXTRUDER2_TEMPLATE_SLOTS],
+    ) -> Self {
+        self.template = template;
+        self
+    }
+
+    /// Set one ghost-template slot (the module screen's nine fields); false
+    /// when `index` is past the buffer.
+    pub fn set_template_slot(&mut self, index: usize, slot: Option<TemplateSlot>) -> bool {
+        match self.template.get_mut(index) {
+            Some(held) => {
+                *held = slot;
+                true
+            }
+            None => false,
+        }
     }
 
     /// The same module with `target` selected on it.
@@ -910,6 +985,7 @@ impl Module {
             ModuleKind::SenderMk2 => Some(sender2_range(boost)),
             ModuleKind::Vacuum => Some(vacuum_range(boost)),
             ModuleKind::Extruder1 => Some(extruder_range(boost)),
+            ModuleKind::Extruder2 => Some(extruder2_range(boost)),
             ModuleKind::PullerMk1
             | ModuleKind::Void
             | ModuleKind::Dropper
@@ -1529,6 +1605,35 @@ pub fn vacuum_range(boost: i32) -> i32 {
 /// This is how far the arm can extend, not a scan range.
 pub fn extruder_range(boost: i32) -> i32 {
     (EXTRUDER1_BASE_RANGE + boost).clamp(1, EXTRUDER1_MAX_RANGE)
+}
+
+/// An Extruder Mk2's arm length: `max(1, min(64, 32 + range_up − range_down))`
+/// (`IRangedModule.getCurrentRange` with `extruder2BaseRange`/`extruder2MaxRange`).
+/// It caps both the arm and the template's expansion.
+pub fn extruder2_range(boost: i32) -> i32 {
+    (EXTRUDER2_BASE_RANGE + boost).clamp(1, EXTRUDER2_MAX_RANGE)
+}
+
+/// `TemplateHandler.toTemplate(range)`: the template buffer as the list of
+/// items the arm puts out, one entry per copy — slots in order, the first
+/// empty slot ends the list, each slot expands to its count, and the whole
+/// list is capped at `range`.
+#[must_use]
+pub fn extruder2_template(
+    slots: &[Option<TemplateSlot>; EXTRUDER2_TEMPLATE_SLOTS],
+    range: i32,
+) -> Vec<String> {
+    let cap = usize::try_from(range.max(0)).unwrap_or(usize::MAX);
+    let mut out = Vec::new();
+    for slot in slots {
+        if out.len() >= cap {
+            break;
+        }
+        let Some(slot) = slot else { break };
+        let take = (slot.count as usize).min(cap - out.len());
+        out.extend(std::iter::repeat_n(slot.item.clone(), take));
+    }
+    out
 }
 
 /// `CompiledExtruderModule1.shouldExtend` for the default
@@ -4421,6 +4526,87 @@ mod tests {
         assert_eq!(extruder_place_offset(3), 4);
         assert_eq!(extruder_break_offset(1), 1);
         assert_eq!(extruder_break_offset(4), 4);
+    }
+
+    #[test]
+    fn an_extruder_mk2_is_a_ranged_module_with_the_artefacts_range() {
+        assert_eq!(ModuleKind::EXTRUDER2, "modularrouters:extruder_module_2");
+        assert_eq!(ModuleKind::of(ModuleKind::EXTRUDER2), ModuleKind::Extruder2);
+        assert!(ModuleKind::Extruder2.is_known());
+        assert_eq!(ModuleKind::Extruder2.item(), ModuleKind::EXTRUDER2);
+        assert!(!ModuleKind::Extruder2.is_targeted());
+        assert!(!ModuleKind::Extruder2.is_sender());
+        // `CommonConfig.module.extruder2BaseRange/MaxRange` are 32/64; the
+        // patchouli book's 24/48 is stale, as the Mk1 book's 12 was.
+        assert_eq!(
+            ModuleKind::Extruder2.base_range(),
+            Some(EXTRUDER2_BASE_RANGE)
+        );
+        assert_eq!(ModuleKind::Extruder2.max_range(), Some(EXTRUDER2_MAX_RANGE));
+        assert_eq!(EXTRUDER2_BASE_RANGE, 32);
+        assert_eq!(EXTRUDER2_MAX_RANGE, 64);
+        assert_eq!(extruder2_range(0), 32);
+        assert_eq!(extruder2_range(32), 64);
+        assert_eq!(extruder2_range(99), 64);
+        assert_eq!(extruder2_range(-40), 1);
+        let module = Module::new(ModuleKind::Extruder2, Relative::Front, Filter::any());
+        assert_eq!(module.current_range(), Some(32));
+    }
+
+    #[test]
+    fn an_extruder_mk2s_template_expands_in_slot_order_and_stops_at_the_first_empty_slot() {
+        // `Extruder2ModuleMenu.TemplateHandler.toTemplate(range)`: slots in
+        // order, the first empty slot ends the template, each slot expands to
+        // `count` single copies, the whole list capped at the range.
+        let ghost = |item: &str, count: u32| Some(TemplateSlot::new(item, count));
+        let slots = [
+            ghost("minecraft:stone", 2),
+            ghost("minecraft:dirt", 1),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ];
+        assert_eq!(
+            extruder2_template(&slots, 32),
+            ["minecraft:stone", "minecraft:stone", "minecraft:dirt"]
+        );
+        assert_eq!(
+            extruder2_template(&slots, 2),
+            ["minecraft:stone", "minecraft:stone"]
+        );
+        assert!(extruder2_template(&slots, 0).is_empty());
+        let holed = [
+            ghost("minecraft:stone", 1),
+            None,
+            ghost("minecraft:dirt", 1),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ];
+        assert_eq!(extruder2_template(&holed, 32), ["minecraft:stone"]);
+        let leading_empty = [
+            None,
+            ghost("minecraft:dirt", 1),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ];
+        assert!(extruder2_template(&leading_empty, 32).is_empty());
+        // A slot's count is a stack count: at least one, at most a full stack.
+        assert_eq!(TemplateSlot::new("minecraft:stone", 0).count, 1);
+        assert_eq!(TemplateSlot::new("minecraft:stone", 99).count, 64);
+        assert_eq!(TemplateSlot::new("minecraft:stone", 8).count, 8);
     }
 
     #[test]

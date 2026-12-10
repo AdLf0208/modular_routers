@@ -53,6 +53,7 @@ FLINGER_MODULE = "modularrouters:flinger_module"
 PLACER_MODULE = "modularrouters:placer_module"
 BREAKER_MODULE = "modularrouters:breaker_module"
 EXTRUDER1_MODULE = "modularrouters:extruder_module_1"
+EXTRUDER2_MODULE = "modularrouters:extruder_module_2"
 DETECTOR_MODULE = "modularrouters:detector_module"
 
 
@@ -468,6 +469,17 @@ def main() -> int:
         ],
         DETECTOR_MODULE, 1, "minecraft:comparator",
     )
+    # The Extruder Mk2: a blank module and a chest, shapeless (the jar's
+    # `c:chests/wooden` is the vanilla chest here, gap 10 as elsewhere).
+    check(
+        "extruder Mk2: a blank module and a chest, shapeless",
+        [(BLANK, 1), ("minecraft:chest", 1)],
+        [
+            (BLANK, every(GRID["tl"])),
+            ("minecraft:chest", every(GRID["mm"])),
+        ],
+        EXTRUDER2_MODULE, 1, "minecraft:chest",
+    )
 
     # --- controls: a wrong ingredient leaves the result empty ----------------
     empty_control(
@@ -631,6 +643,11 @@ def main() -> int:
         [(BLANK, every(GRID["tl"])), ("minecraft:stick", every(GRID["mm"]))],
     )
     empty_control(
+        "extruder Mk2 with a stick where the chest goes",
+        [(BLANK, 1), ("minecraft:stick", 1)],
+        [(BLANK, every(GRID["tl"])), ("minecraft:stick", every(GRID["mm"]))],
+    )
+    empty_control(
         "vacuum module with a stick where the ender eye goes",
         [(BLANK, 1), ("minecraft:hopper", 1), ("minecraft:stick", 1)],
         [
@@ -644,8 +661,8 @@ def main() -> int:
         for line in failures:
             print(f"  FAIL {line}", file=sys.stderr)
         return 1
-    print("  twenty-five carried recipes craft their declared id and count, the grid empties,")
-    print("  each distinctive ingredient is consumed, and nineteen wrong-ingredient controls craft nothing")
+    print("  twenty-seven carried recipes craft their declared id and count, the grid empties,")
+    print("  each distinctive ingredient is consumed, and twenty wrong-ingredient controls craft nothing")
     return 0
 
 

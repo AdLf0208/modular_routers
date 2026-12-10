@@ -29,11 +29,12 @@ use mod_api::{
 
 use crate::runtime::{
     AUGMENT_SLOTS, Augment, AugmentKind, Augments, BUFFER_SLOTS, Break, DEFAULT_PICKAXE, Detector,
-    Dropped, EXTRUDER1_BASE_RANGE, Emission, FACE_COUNT, FACE_NAMES, Face, Facing, Filter, Flinger,
-    MAX_FILTER_ITEMS, MODULE_SLOTS, MatchType, Module, ModuleKind, Pos, Relative, Slot, Stack,
-    Target, UPGRADE_SLOTS, Upgrade, UpgradeKind, Upgrades, VacuumOp, break_allowed, break_decision,
-    buffer_after_pull, buffer_after_send, detector_emissions, drop_point, emission_signal,
-    extruder_break_offset, extruder_place_offset, extruder_should_extend, face_of_normal,
+    Dropped, EXTRUDER1_BASE_RANGE, EXTRUDER2_BASE_RANGE, EXTRUDER2_TEMPLATE_SLOTS, Emission,
+    FACE_COUNT, FACE_NAMES, Face, Facing, Filter, Flinger, MAX_FILTER_ITEMS, MODULE_SLOTS,
+    MatchType, Module, ModuleKind, Pos, Relative, Slot, Stack, Target, TemplateSlot, UPGRADE_SLOTS,
+    Upgrade, UpgradeKind, Upgrades, VacuumOp, break_allowed, break_decision, buffer_after_pull,
+    buffer_after_send, detector_emissions, drop_point, emission_signal, extruder_break_offset,
+    extruder_place_offset, extruder_should_extend, extruder2_template, face_of_normal,
     facing_for_placement, facing_of_state, fling_velocity, in_range, is_operation_tick,
     items_per_operation, parse_pos, phase_of, pick_drop, pick_place, pick_pull, pick_send,
     pick_void, scan_positions, send_quota, side_towards, step, tick_rate, tool_tier, vacuum_box,
@@ -105,6 +106,22 @@ const BREAKER_MATCH: &str = "match";
 const MODULE_DETECTOR: &str = "Detector";
 const DETECTOR_LEVEL: &str = "level";
 const DETECTOR_STRONG: &str = "strong";
+/// An Extruder Mk2's ghost-template buffer inside its `Modules` entry:
+/// upstream keeps it in the module item's `EXTRUDER2_TEMPLATE` component;
+/// this port keeps it in the router's save, so the nine slots ride beside
+/// `dir` and `filter` as a list of `{item, count}` ghosts.
+const MODULE_TEMPLATE: &str = "Template";
+const TEMPLATE_ITEM: &str = "item";
+const TEMPLATE_COUNT: &str = "count";
+/// The block an Extruder Mk2 puts out (`ModBlocks.TEMPLATE_FRAME`, no item):
+/// a camouflageable frame whose block entity carries the template block's
+/// state, exactly as upstream's `TemplateFrameBlockEntity` saves it.
+const TEMPLATE_FRAME: &str = "modularrouters:template_frame";
+/// `TemplateFrameBlockEntity.NBT_CAMO_NAME` / `NBT_MIMIC`: the camouflage
+/// blockstate tag and the extended-mimic flag on a placed frame.
+const FRAME_CAMOUFLAGE: &str = "CamouflageName";
+const FRAME_MIMIC: &str = "Mimic";
+const CAMO_NAME: &str = "Name";
 
 /// The component id a targeted module carries its selected block in, for
 /// `Hooks::component_types` to register.
@@ -269,6 +286,12 @@ pub(crate) fn declare(r: &mut dyn Registrar) {
         "the router part attaches once: {attached:?}"
     );
     r.block_container(&router, container());
+    // The template frame an Extruder Mk2 puts out: its block entity holds the
+    // camouflage state, and nothing ticks it (upstream's frame BE has no
+    // ticker either — the router writes it when it places the frame).
+    r.block_entity_type("template_frame")
+        .blocks(&["template_frame"])
+        .build();
 }
 
 /// The buffer is the block's item container on all six sides, as upstream
@@ -376,6 +399,62 @@ fn write_detector(entry: &mut Compound, detector: Detector) {
     settings.insert(DETECTOR_LEVEL.into(), Tag::Int(detector.level));
     settings.insert(DETECTOR_STRONG.into(), Tag::Byte(i8::from(detector.strong)));
     entry.insert(MODULE_DETECTOR.into(), Tag::Compound(settings));
+}
+
+/// An Extruder Mk2's nine ghost-template slots (`Template`), in slot order.
+/// A slot with no entry, no item, or a non-compound entry is empty — and an
+/// empty slot is load-bearing (expansion stops there), so the read keeps
+/// holes instead of compacting the list. A slot naming an item but no count
+/// holds one copy, as an augment slot does.
+fn read_template(entry: &Compound) -> [Option<TemplateSlot>; EXTRUDER2_TEMPLATE_SLOTS] {
+    let mut slots: [Option<TemplateSlot>; EXTRUDER2_TEMPLATE_SLOTS] = std::array::from_fn(|_| None);
+    let Some(Tag::List(entries)) = entry.get(&MODULE_TEMPLATE.into()) else {
+        return slots;
+    };
+    for (index, held) in slots.iter_mut().zip(entries.iter()) {
+        let Tag::Compound(slot) = held else {
+            continue;
+        };
+        let Some(item) = string(slot, TEMPLATE_ITEM) else {
+            continue;
+        };
+        let count = if slot.contains_key(&TEMPLATE_COUNT.into()) {
+            count(slot, TEMPLATE_COUNT)
+        } else {
+            1
+        };
+        *index = Some(TemplateSlot::new(item, count));
+    }
+    slots
+}
+
+/// Write an Extruder Mk2's template into the module's saved entry: one
+/// `{item, count}` per slot up to the last filled one, an empty compound for
+/// a hole expansion must stop at. An all-empty template writes no key.
+fn write_template(
+    entry: &mut Compound,
+    template: &[Option<TemplateSlot>; EXTRUDER2_TEMPLATE_SLOTS],
+) {
+    let last = template.iter().rposition(Option::is_some);
+    let Some(last) = last else {
+        return;
+    };
+    let entries: Vec<Tag> = template[..=last]
+        .iter()
+        .map(|slot| match slot {
+            Some(slot) => {
+                let mut ghost = Compound::new();
+                ghost.insert(TEMPLATE_ITEM.into(), Tag::String(slot.item.as_str().into()));
+                ghost.insert(
+                    TEMPLATE_COUNT.into(),
+                    Tag::Int(i32::try_from(slot.count).unwrap_or(i32::MAX)),
+                );
+                Tag::Compound(ghost)
+            }
+            None => Tag::Compound(Compound::new()),
+        })
+        .collect();
+    entry.insert(MODULE_TEMPLATE.into(), Tag::List(entries));
 }
 
 /// Write a breaker's settings into the module's saved entry.
@@ -494,7 +573,8 @@ fn read_modules(nbt: &Compound) -> Vec<Module> {
                 .with_regulation(count(entry, MODULE_REGULATE))
                 .with_flinger(read_flinger(entry))
                 .with_breaker(read_breaker(entry))
-                .with_detector(read_detector(entry));
+                .with_detector(read_detector(entry))
+                .with_template(read_template(entry));
             let module = match read_target(entry) {
                 Some(target) => module.with_target(target),
                 None => module,
@@ -543,6 +623,9 @@ fn write_modules(nbt: &mut Compound, modules: &[Module]) {
             }
             if matches!(module.kind, ModuleKind::Detector) {
                 write_detector(&mut entry, module.detector());
+            }
+            if matches!(module.kind, ModuleKind::Extruder2) {
+                write_template(&mut entry, module.template());
             }
             if let Some(target) = &module.target {
                 write_target(&mut entry, target);
@@ -1391,6 +1474,123 @@ fn extruder1_operation(
     }
 }
 
+/// `CompiledExtruderModule2.okToBreak`: what an unpowered Mk2 arm may take
+/// back — air (already gone), its own template frame, or a liquid. Anything
+/// else stays, and the distance still shrinks (upstream decrements before
+/// asking).
+fn extruder2_ok_to_break(id: &str) -> bool {
+    extruder_retract_gap(id) || id == TEMPLATE_FRAME
+}
+
+/// Write the camouflage onto a just-placed template frame
+/// (`TemplateFrameBlockEntity.setCamouflage` + `setExtendedMimic(false)`):
+/// upstream saves the template block's default state as a blockstate tag
+/// under `CamouflageName`, with no Mimic Augment behind this port's arm
+/// (gap 3), so the flag is false. The orientation adjustment upstream makes
+/// (AXIS/FACING of the camouflage) is the Placer's default-state deviation:
+/// the tag names the default state.
+fn camouflage_frame(host: &mut dyn ServerHost, level: LevelRef, target: Pos, block_id: &str) {
+    let Some(entity) = host.block_entity(level, target) else {
+        return;
+    };
+    let mut camouflage = Compound::new();
+    camouflage.insert(CAMO_NAME.into(), Tag::String(block_id.into()));
+    let mut patch = Compound::new();
+    patch.insert(FRAME_CAMOUFLAGE.into(), Tag::Compound(camouflage));
+    patch.insert(FRAME_MIMIC.into(), Tag::Byte(0));
+    let _ = entity.merge_data(host, patch);
+}
+
+/// One Extruder Mk2 operation: `CompiledExtruderModule2.execute`.
+///
+/// The Mk1's arm (power, distance per face, range) with the template buffer
+/// in the router buffer's place: powered, the next template entry goes out
+/// as a camouflaged template frame — a non-block item is a spacer that only
+/// lengthens the arm — and unpowered the distance shrinks whatever stands
+/// at its end, removing the block only when it is one of the arm's own
+/// frames (or already air or a liquid). The buffer, the filter and any
+/// container are never touched: that is the module's whole point.
+fn extruder2_operation(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    module: &Module,
+    face: Face,
+    state: &mut ExtruderState<'_>,
+) -> bool {
+    let range = module.current_range().unwrap_or(EXTRUDER2_BASE_RANGE);
+    let template = extruder2_template(module.template(), range);
+    let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
+    if extruder_should_extend(state.power) {
+        let Some(item_id) = template.get(usize::try_from(*state.distance).unwrap_or(usize::MAX))
+        else {
+            return false;
+        };
+        // The entry's block form, if it has one: a non-block item (or an id
+        // this game does not know) is a spacer — the arm steps over it.
+        let block_id = (|| {
+            let id = Identifier::parse(item_id).ok()?;
+            let item = host.item_key(&id)?;
+            let block = host.item_block(item)?;
+            Some(block.id(&*host))
+        })();
+        let Some(block_id) = block_id else {
+            *state.distance += 1;
+            return false;
+        };
+        let Some(frame) = host.block_key(TEMPLATE_FRAME) else {
+            return false;
+        };
+        let Some(frame_state) = host.block_state_default(frame) else {
+            return false;
+        };
+        let target = step_by(pos, face, extruder_place_offset(*state.distance));
+        let Some(current) = level.block_state(&*host, target) else {
+            return false;
+        };
+        if host.block_states().replaceable(current) != Some(true) {
+            return false;
+        }
+        if !matches!(
+            level.set_block(&mut *host, target, frame_state, flags),
+            Ok(true)
+        ) {
+            return false;
+        }
+        camouflage_frame(host, level, target, &block_id);
+        *state.distance += 1;
+        true
+    } else {
+        if *state.distance <= 0 {
+            return false;
+        }
+        let target = step_by(pos, face, extruder_break_offset(*state.distance));
+        *state.distance -= 1;
+        let Some(block) = level.block(&*host, target) else {
+            return false;
+        };
+        let id = block.id(&*host);
+        if !extruder2_ok_to_break(&id) {
+            return false;
+        }
+        if id == TEMPLATE_FRAME {
+            let Some(air_state) = host
+                .block_key("minecraft:air")
+                .and_then(|block| host.block_state_default(block))
+            else {
+                return false;
+            };
+            if !matches!(
+                level.set_block(&mut *host, target, air_state, flags),
+                Ok(true)
+            ) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 /// Put a stack in the buffer slot, growing the list when the entity has none.
 fn write_buffer(entity: &mut mod_api::ModBlockEntityView<'_>, stack: Option<ItemStack>) {
     if entity.items.len() == BUFFER_SLOT {
@@ -1736,6 +1936,21 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
                         pos,
                         module,
                         &mut event.entity,
+                        face,
+                        &mut ExtruderState {
+                            distance: &mut extension[face],
+                            power: extruder_power,
+                        },
+                    ),
+                    // The Mk2 extruder is the same arm fed from its ghost
+                    // template instead of the buffer: powered it puts out a
+                    // camouflaged frame per entry, unpowered it takes its
+                    // frames back. Its distance is per face, as the Mk1's.
+                    ModuleKind::Extruder2 => extruder2_operation(
+                        host,
+                        level,
+                        pos,
+                        module,
                         face,
                         &mut ExtruderState {
                             distance: &mut extension[face],
@@ -2441,6 +2656,25 @@ fn module_line(
         }
         _ => String::new(),
     };
+    // An Extruder Mk2's ghost-template buffer is the module screen's nine
+    // slots, which this port replaces with a command; the readout names what
+    // each filled slot holds, so a player can see what the arm will put out.
+    let template = match module.kind {
+        ModuleKind::Extruder2 => {
+            let held: Vec<String> = module
+                .template()
+                .iter()
+                .flatten()
+                .map(|slot| format!("{} x{}", slot.item, slot.count))
+                .collect();
+            if held.is_empty() {
+                " template=none".to_string()
+            } else {
+                format!(" template={}", held.join(","))
+            }
+        }
+        _ => String::new(),
+    };
     // `CompiledModule.getItemsPerTick`: a module holding Stack Augments moves a
     // count of its own, so say how many — beside the slots that decided it. A
     // module without one moves the router's count, which the summary line names.
@@ -2470,7 +2704,7 @@ fn module_line(
         format!(" augments {}", list.join(","))
     };
     format!(
-        "module {index} at {},{},{}: {} dir={} target={target}{at}{range}{fling}{breaker}{detect}{items}{regulate}{augments} filter {mode} {list}",
+        "module {index} at {},{},{}: {} dir={} target={target}{at}{range}{fling}{breaker}{detect}{template}{items}{regulate}{augments} filter {mode} {list}",
         pos[0],
         pos[1],
         pos[2],
@@ -2534,7 +2768,7 @@ pub(crate) fn declare_commands(commands: &mut Vec<Command>) {
 /// player-chosen coordinates — and `install`/`upgrade`/`augment` add to it with no
 /// item cost — so they are gamemaster tools (level 2), as `/data` is; `info` is a
 /// readout.
-pub(crate) fn usages() -> [(&'static str, u8); 14] {
+pub(crate) fn usages() -> [(&'static str, u8); 15] {
     [
         ("modularrouters info <pos:block_pos>", 0),
         (
@@ -2584,6 +2818,10 @@ pub(crate) fn usages() -> [(&'static str, u8); 14] {
         ),
         (
             "modularrouters detector <pos:block_pos> <slot:integer> <level:integer> <mode:word>",
+            2,
+        ),
+        (
+            "modularrouters template <pos:block_pos> <slot:integer> <index:integer> <count:integer> <item:text>",
             2,
         ),
     ]
@@ -2770,6 +3008,19 @@ pub(crate) fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEv
                 return Flow::Cancel;
             };
             let line = set_detector(host, level, pos, slot, signal, mode);
+            say(host, &line);
+        }
+        ["template"] => {
+            let (Some(slot), Some(index), Some(item), Some(count)) = (
+                integer(invocation, "slot"),
+                integer(invocation, "index"),
+                word(invocation, "item"),
+                integer(invocation, "count"),
+            ) else {
+                say(host, USAGE);
+                return Flow::Cancel;
+            };
+            let line = set_template(host, level, pos, slot, index, item, count);
             say(host, &line);
         }
         _ => say(host, USAGE),
@@ -3369,6 +3620,68 @@ fn set_detector(
     }
 }
 
+/// `/modularrouters template <pos> <slot> <index> <count> <item|none>`: one
+/// ghost-template slot of an Extruder Mk2 — the module screen's nine fields
+/// upstream, where the count is how many copies the arm puts out and `none`
+/// empties the slot. The count is a stack count, clamped as
+/// [`TemplateSlot::new`] clamps it. The item comes last because the pin's
+/// `text` argument reads to the end of the line (`install`'s usage ends the
+/// same way): an integer after it is never parsed.
+fn set_template(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    slot: i32,
+    index: i32,
+    item: &str,
+    count: i32,
+) -> String {
+    const USAGE: &str =
+        "Usage: /modularrouters template <x> <y> <z> <slot> <index> <count> <item|none>";
+    let Ok(slot_no) = usize::try_from(slot) else {
+        return USAGE.to_string();
+    };
+    let Ok(index) = usize::try_from(index) else {
+        return USAGE.to_string();
+    };
+    if index >= EXTRUDER2_TEMPLATE_SLOTS {
+        return format!(
+            "Modular Router: template slot {index} is out of range (0 to {})",
+            EXTRUDER2_TEMPLATE_SLOTS - 1
+        );
+    }
+    let held = (item != "none")
+        .then(|| TemplateSlot::new(namespaced(item), u32::try_from(count).unwrap_or(0)));
+    let mut found = false;
+    let mut is_extruder = false;
+    let applied = edit_module(host, level, pos, slot_no, |module| {
+        found = true;
+        if !matches!(module.kind, ModuleKind::Extruder2) {
+            return false;
+        }
+        is_extruder = true;
+        module.set_template_slot(index, held.clone())
+    });
+    match (applied, &held) {
+        (true, Some(ghost)) => format!(
+            "Modular Router: module {slot_no} template slot {index} holds {} x{}",
+            ghost.item, ghost.count
+        ),
+        (true, None) => format!("Modular Router: module {slot_no} template slot {index} cleared"),
+        (false, _) if !found => format!("Modular Router: no module in slot {slot_no}"),
+        (false, _) if is_extruder => match &held {
+            Some(ghost) => format!(
+                "Modular Router: module {slot_no} template slot {index} already holds {} x{}",
+                ghost.item, ghost.count
+            ),
+            None => {
+                format!("Modular Router: module {slot_no} template slot {index} is already empty")
+            }
+        },
+        (false, _) => format!("Modular Router: slot {slot_no} is not an extruder module 2"),
+    }
+}
+
 /// An item argument without a namespace is a vanilla item, as the GUI's list is.
 fn namespaced(item: &str) -> String {
     if item.contains(':') {
@@ -3392,7 +3705,7 @@ mod tests {
     #[test]
     fn the_readout_is_open_and_every_mutation_is_operator_gated() {
         let usages = usages();
-        assert_eq!(usages.len(), 14);
+        assert_eq!(usages.len(), 15);
         for (usage, level) in usages {
             let expected = if usage.contains(" info ") { 0 } else { 2 };
             assert_eq!(level, expected, "{usage}");
@@ -4319,6 +4632,48 @@ mod tests {
             "module 0 at 281,100,0: modularrouters:extruder_module_1 dir=front target=north \
              range=16 pickaxe=minecraft:stone_pickaxe filter blacklist none"
         );
+    }
+
+    #[test]
+    fn an_extruder_mk2s_line_names_its_template() {
+        // The template buffer is the module screen's nine ghost slots; the
+        // readout is their stand-in, so a player can see what the arm puts out.
+        use crate::runtime::{EXTRUDER2_TEMPLATE_SLOTS, TemplateSlot};
+        let mut template = [const { None }; EXTRUDER2_TEMPLATE_SLOTS];
+        template[0] = Some(TemplateSlot::new("minecraft:stone", 1));
+        let extruder = Module::new(ModuleKind::Extruder2, Relative::Front, Filter::any())
+            .with_template(template);
+        let lines = describe([341, 100, 0], Facing::North, false, &[extruder], None, 0, 0);
+        assert_eq!(
+            lines[1],
+            "module 0 at 341,100,0: modularrouters:extruder_module_2 dir=front target=north \
+             range=32 template=minecraft:stone x1 filter blacklist none"
+        );
+        let plain = Module::new(ModuleKind::Extruder2, Relative::Front, Filter::any());
+        let lines = describe([341, 100, 0], Facing::North, false, &[plain], None, 0, 0);
+        assert_eq!(
+            lines[1],
+            "module 0 at 341,100,0: modularrouters:extruder_module_2 dir=front target=north \
+             range=32 template=none filter blacklist none"
+        );
+    }
+
+    #[test]
+    fn an_extruder_mk2s_template_survives_the_save_round_trip() {
+        use crate::runtime::{EXTRUDER2_TEMPLATE_SLOTS, TemplateSlot};
+        // A hole in the middle is part of the template: expansion stops there,
+        // so the read must not compact the later slot into its place.
+        let mut template = [const { None }; EXTRUDER2_TEMPLATE_SLOTS];
+        template[0] = Some(TemplateSlot::new("minecraft:stone", 2));
+        template[2] = Some(TemplateSlot::new("minecraft:dirt", 1));
+        let module = Module::new(ModuleKind::Extruder2, Relative::Front, Filter::any())
+            .with_template(template.clone());
+        let mut nbt = Compound::new();
+        write_modules(&mut nbt, std::slice::from_ref(&module));
+        let read = read_modules(&nbt);
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].kind, ModuleKind::Extruder2);
+        assert_eq!(read[0].template(), &template);
     }
 
     #[test]

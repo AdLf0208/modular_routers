@@ -23,6 +23,7 @@
     "modularrouters:placer_module",
     "modularrouters:breaker_module",
     "modularrouters:extruder_module_1",
+    "modularrouters:extruder_module_2",
     "modularrouters:detector_module"
   ]
 }

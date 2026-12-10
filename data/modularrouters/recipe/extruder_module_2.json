@@ -1,0 +1,12 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    "modularrouters:blank_module",
+    "minecraft:chest"
+  ],
+  "result": {
+    "count": 1,
+    "id": "modularrouters:extruder_module_2"
+  }
+}
