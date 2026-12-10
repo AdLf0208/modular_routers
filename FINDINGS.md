@@ -23,7 +23,8 @@ The name says "routers"; the jar is a **block + 55 item models**: one router blo
 Upstream properties (`core/ModBlocks.java`): `mapColor METAL`, `strength(1.5f, 6f)`,
 `SoundType.METAL`, `noOcclusion()`; the block class also declares a third state
 `can_emit` (detector-module redstone emission) that the generated blockstate json does
-**not** carry — this slice declares only `active` + `facing`.
+**not** carry — slice 1 declared only `active` + `facing`; slice 19 adds `can_emit`
+(notes.md slice 19).
 
 ### Items (55 models)
 
@@ -88,6 +89,10 @@ Files read:
 | `core/ModBlocks.java` | router block properties (above) |
 | `ModularRouters.java` | `event.registerBlockEntity(Capabilities.ItemHandler.BLOCK, … be.getBuffer())` — the buffer is a container on all six sides |
 | `util/InventoryUtils.java` | `transferItems` = `ItemHandlerHelper.insertItem` per slot, remainder kept |
+| `logic/compiled/CompiledDetectorModule.java` | **re-read 2026-12-10 for slice 19:** `execute` tests the *buffer* stack (`getFilter().test(router.getBufferItemStack())`) and calls `emitRedstone(direction, signalLevel, WEAK/STRONG)`; `shouldExecute()` always true; `onCompiled` sets `canEmit`. `DetectorSettings.DEFAULT = (15, false)`; `validate()` discards the whole setting outside 0–15. **Not** a chest counter |
+| `item/module/DetectorModule.java` | `isOmniDirectional()` true; `SignalType.getType(strong)`; settings on the item (`DETECTOR_SETTINGS`) |
+| `block/ModularRouterBlock.java` (again) | `CAN_EMIT` property; `isSignalSource := CAN_EMIT`; `getSignal`/`getDirectSignal` read the BE's per-face `redstoneLevels`/`signalType`, `-1` = vanilla when `!canEmit` |
+| `block/tile/ModularRouterBlockEntity.java` (again) | `emitRedstone`: `NONE` fills every face, else the absolute face's opposite index; `handleRedstoneEmission` notifies own neighbours (+ far neighbour on strong changes); `getRedstoneLevel(side, strong)` |
 | `logic/compiled/CompiledPullerModule2.java` | **re-read 2026-11-22 for slice 5:** the whole class is `extends CompiledPullerModule1` with only `playParticles` overridden — no scan, no range of its own |
 | `item/module/PullerModule2.java` | `IRangedModule` (`getBaseRange` = `puller2BaseRange`, `getHardMaxRange` = `puller2MaxRange`) **and `ITargetedModule`** |
 | `item/module/ITargetedModule.java` | the target model: `getTargets`/`setTargets` over `ModDataComponents.MODULE_TARGET_LIST`, `isValidTarget` = the block holds an inventory, `isRangeLimited` default true, `canOperateInDimension` |
@@ -150,6 +155,19 @@ Files read:
      ship in slice 6 (E2E N, `FINDINGS.md` §5): `range_up_augment`/`range_down_augment`
      in a module's four augment slots move this reach one block each, and the
      saved-list limits are the artefact's (12 Up / 11 Down for the Mk2).
+
+9. **Detector Module** (slice 19) — **re-read 2026-12-10:** it manipulates no items.
+   `CompiledDetectorModule.execute` returns false when `Filter.test(bufferStack)` is
+   false (an empty buffer never passes), else `emitRedstone(direction, signalLevel,
+   WEAK|STRONG)` with the settings' level (0–15, default **15**) and strength (default
+   **weak**). `dir=none` (the module is omni-directional) fills every face at that
+   level; a configured direction emits on the one absolute face. The block answers
+   `getSignal` with the level for a weak emission and `getDirectSignal` only for a
+   strong one (`getRedstoneLevel`); `isSignalSource` is the `can_emit` state, set
+   while a detector is compiled into the router regardless of the buffer. Its recipe
+   is shapeless `blank_module` + `comparator` → 1. The port implements it on the pin's
+   `block_signal`/`is_signal_source` hooks (measured: the surface has no `can_emit`
+   name but both hooks exist) — see notes.md slice 19.
 
 ## 4. What this slice takes, and what it does not
 

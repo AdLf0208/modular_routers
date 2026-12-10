@@ -333,6 +333,9 @@ pub enum ModuleKind {
     /// buffer's item one block further out while the router is powered and breaks
     /// the last block it placed while it is not, with the Breaker's pickaxe.
     Extruder1,
+    /// `modularrouters:detector_module`: emits a redstone signal in its
+    /// direction while the buffer's item passes its filter.
+    Detector,
     /// A module this port does not implement, carried by its id.
     Registered(String),
 }
@@ -349,6 +352,7 @@ impl ModuleKind {
     pub const PLACER: &'static str = "modularrouters:placer_module";
     pub const BREAKER: &'static str = "modularrouters:breaker_module";
     pub const EXTRUDER1: &'static str = "modularrouters:extruder_module_1";
+    pub const DETECTOR: &'static str = "modularrouters:detector_module";
 
     /// The kind an item id names: one of the modules this port runs, or a
     /// registered kind that keeps the id unchanged.
@@ -366,6 +370,7 @@ impl ModuleKind {
             Self::PLACER => ModuleKind::Placer,
             Self::BREAKER => ModuleKind::Breaker,
             Self::EXTRUDER1 => ModuleKind::Extruder1,
+            Self::DETECTOR => ModuleKind::Detector,
             other => ModuleKind::Registered(other.to_string()),
         }
     }
@@ -386,6 +391,7 @@ impl ModuleKind {
                 | ModuleKind::Placer
                 | ModuleKind::Breaker
                 | ModuleKind::Extruder1
+                | ModuleKind::Detector
         )
     }
 
@@ -420,6 +426,7 @@ impl ModuleKind {
             ModuleKind::Placer => Self::PLACER,
             ModuleKind::Breaker => Self::BREAKER,
             ModuleKind::Extruder1 => Self::EXTRUDER1,
+            ModuleKind::Detector => Self::DETECTOR,
             ModuleKind::Registered(item) => item,
         }
     }
@@ -440,6 +447,7 @@ impl ModuleKind {
             | ModuleKind::Flinger
             | ModuleKind::Placer
             | ModuleKind::Breaker
+            | ModuleKind::Detector
             | ModuleKind::Registered(_) => None,
         }
     }
@@ -459,6 +467,7 @@ impl ModuleKind {
             | ModuleKind::Flinger
             | ModuleKind::Placer
             | ModuleKind::Breaker
+            | ModuleKind::Detector
             | ModuleKind::Registered(_) => None,
         }
     }
@@ -617,6 +626,96 @@ impl Default for Break {
     }
 }
 
+/// `CompiledDetectorModule.DetectorSettings`: the level a Detector Module
+/// emits (0–15, default 15) and whether that emission is strong (default
+/// weak). Upstream keeps one in the module item's `DETECTOR_SETTINGS`
+/// component; this port keeps it in the module's saved entry, like the
+/// Flinger's and Breaker's settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Detector {
+    pub level: i32,
+    pub strong: bool,
+}
+
+impl Detector {
+    /// `DetectorSettings.DEFAULT`: level 15, weak.
+    pub const DEFAULT: Self = Self {
+        level: 15,
+        strong: false,
+    };
+
+    /// `DetectorSettings.validate`: a level outside 0–15 discards the whole
+    /// setting — strength included — for the default.
+    #[must_use]
+    pub fn validated(self) -> Self {
+        if (0..=15).contains(&self.level) {
+            self
+        } else {
+            Self::DEFAULT
+        }
+    }
+}
+
+impl Default for Detector {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// One face's detector output: the level it emits and whether that emission
+/// is strong (which is also what the direct read answers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Emission {
+    pub level: u8,
+    pub strong: bool,
+}
+
+/// The signal one face's detector output gives: the level on the weak read,
+/// and on the direct read only a strong emission answers — upstream's
+/// `getRedstoneLevel(side, strong)` behind `getSignal`/`getDirectSignal`.
+#[must_use]
+pub const fn emission_signal(out: Option<Emission>, direct: bool) -> i32 {
+    match out {
+        Some(emission) if !direct || emission.strong => emission.level as i32,
+        _ => 0,
+    }
+}
+
+/// What the router's Detector Modules emit after one operation, per absolute
+/// face — `CompiledDetectorModule.execute` for each installed detector in
+/// slot order: when the buffer holds an item its filter accepts (an empty
+/// buffer never passes: `Filter.test` is false for an empty stack), it calls
+/// `emitRedstone(direction, level, type)`, which fills **every** face for a
+/// `NONE` direction and the one absolute face otherwise. A later detector
+/// overwrites an earlier one's face, as `newRedstoneLevels` is filled again
+/// each cycle.
+#[must_use]
+pub fn detector_emissions(
+    modules: &[Module],
+    buffer: Option<&Stack>,
+    facing: Facing,
+) -> [Option<Emission>; FACE_COUNT] {
+    let mut out = [None; FACE_COUNT];
+    let Some(stack) = buffer.filter(|stack| stack.count > 0) else {
+        return out;
+    };
+    for module in modules {
+        if module.kind != ModuleKind::Detector || !module.filter.accepts(&stack.item) {
+            continue;
+        }
+        let settings = module.detector();
+        let emission = Emission {
+            level: u8::try_from(settings.level.clamp(0, 15)).unwrap_or(15),
+            strong: settings.strong,
+        };
+        match module.direction.resolve(facing) {
+            Some(face) => out[face] = Some(emission),
+            None => out = [Some(emission); FACE_COUNT],
+        }
+    }
+    out
+}
+
 /// A module installed in one slot: what it is, where it points, what it takes,
 /// the block a targeted one selected, the augments in its four slots and the
 /// amount a Regulator Augment makes it leave in the source.
@@ -638,6 +737,9 @@ pub struct Module {
     /// `BreakerSettings` and the saved pickaxe, carried by every module and read
     /// only by that kind.
     breaker: Break,
+    /// `DetectorSettings`: the level and strength a Detector Module emits,
+    /// carried by every module and read only by that kind.
+    detector: Detector,
 }
 
 impl Module {
@@ -651,6 +753,7 @@ impl Module {
             regulation: 0,
             flinger: Flinger::DEFAULT,
             breaker: Break::default(),
+            detector: Detector::DEFAULT,
         }
     }
 
@@ -690,6 +793,26 @@ impl Module {
     /// Set the saved flight settings (the module screen's three fields).
     pub fn set_flinger(&mut self, flinger: Flinger) {
         self.flinger = flinger.validated();
+    }
+
+    /// The module's saved detector settings (`DetectorSettings`); the default
+    /// (15, weak) on a module that is not a detector, where they are inert.
+    #[must_use]
+    pub fn detector(&self) -> Detector {
+        self.detector
+    }
+
+    /// The same module saving `detector` — the validated setting, as
+    /// [`Detector::validated`] leaves it.
+    #[must_use]
+    pub fn with_detector(mut self, detector: Detector) -> Self {
+        self.detector = detector.validated();
+        self
+    }
+
+    /// Set the saved detector settings (the module screen's two fields).
+    pub fn set_detector(&mut self, detector: Detector) {
+        self.detector = detector.validated();
     }
 
     /// The same module with `target` selected on it.
@@ -793,6 +916,7 @@ impl Module {
             | ModuleKind::Flinger
             | ModuleKind::Placer
             | ModuleKind::Breaker
+            | ModuleKind::Detector
             | ModuleKind::Registered(_) => None,
         }
     }
@@ -4297,5 +4421,148 @@ mod tests {
         assert_eq!(extruder_place_offset(3), 4);
         assert_eq!(extruder_break_offset(1), 1);
         assert_eq!(extruder_break_offset(4), 4);
+    }
+
+    #[test]
+    fn a_detector_emits_its_saved_level_when_the_buffer_passes_its_filter() {
+        // `CompiledDetectorModule.execute`: `getFilter().test(router.getBufferItemStack())`
+        // — an empty buffer never passes (`Filter.test` returns false for an empty
+        // stack) — then `emitRedstone(direction, signalLevel, WEAK|STRONG)` with the
+        // settings' level (default 15) and strength (default weak).
+        assert_eq!(
+            ModuleKind::of("modularrouters:detector_module"),
+            ModuleKind::Detector
+        );
+        assert!(ModuleKind::Detector.is_known());
+        assert_eq!(ModuleKind::Detector.item(), ModuleKind::DETECTOR);
+        assert!(!ModuleKind::Detector.is_targeted());
+        assert!(!ModuleKind::Detector.is_sender());
+        assert_eq!(ModuleKind::Detector.base_range(), None);
+        let detector = Module::new(ModuleKind::Detector, Relative::Front, Filter::any());
+        assert_eq!(detector.detector(), Detector::DEFAULT);
+        assert_eq!(Detector::DEFAULT.level, 15);
+
+        let stone = Stack::of("minecraft:stone", 8);
+        let out = detector_emissions(std::slice::from_ref(&detector), Some(&stone), Facing::North);
+        assert_eq!(
+            out[NORTH],
+            Some(Emission {
+                level: 15,
+                strong: false
+            })
+        );
+        assert_eq!(out[SOUTH], None, "only the configured face emits");
+        assert_eq!(out[UP], None);
+
+        // `dir=none` fills every face (`emitRedstone`'s NONE branch).
+        let omni = Module::new(ModuleKind::Detector, Relative::None, Filter::any());
+        let out = detector_emissions(&[omni], Some(&stone), Facing::North);
+        assert!(
+            out.iter().all(|face| *face
+                == Some(Emission {
+                    level: 15,
+                    strong: false
+                })),
+            "dir=none emits on every face: {out:?}"
+        );
+
+        // No buffer, an empty stack, or a refused filter: nothing emits.
+        assert_eq!(
+            detector_emissions(std::slice::from_ref(&detector), None, Facing::North),
+            [None; FACE_COUNT]
+        );
+        assert_eq!(
+            detector_emissions(
+                std::slice::from_ref(&detector),
+                Some(&Stack::of("minecraft:stone", 0)),
+                Facing::North
+            ),
+            [None; FACE_COUNT]
+        );
+        let only_dirt = Filter::new(true, vec!["minecraft:dirt".to_string()]);
+        let refused = Module::new(ModuleKind::Detector, Relative::Front, only_dirt);
+        assert_eq!(
+            detector_emissions(&[refused], Some(&stone), Facing::North),
+            [None; FACE_COUNT],
+            "a whitelist that does not list the buffered item emits nothing"
+        );
+    }
+
+    #[test]
+    fn a_detector_setting_outside_zero_to_fifteen_reads_as_the_default() {
+        // `DetectorSettings.validate`: a level outside 0..=15 discards the whole
+        // setting, strength included, for `DEFAULT` (15, weak).
+        assert_eq!(
+            Detector {
+                level: 7,
+                strong: true
+            }
+            .validated(),
+            Detector {
+                level: 7,
+                strong: true
+            }
+        );
+        assert_eq!(
+            Detector {
+                level: 16,
+                strong: true
+            }
+            .validated(),
+            Detector::DEFAULT
+        );
+        assert_eq!(
+            Detector {
+                level: -1,
+                strong: true
+            }
+            .validated(),
+            Detector::DEFAULT
+        );
+        assert_eq!(
+            Detector {
+                level: 0,
+                strong: false
+            }
+            .validated(),
+            Detector {
+                level: 0,
+                strong: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_detector_signal_is_weak_or_strong_as_upstream_answers_it() {
+        // `ModularRouterBlock.getSignal` / `getDirectSignal` by way of
+        // `getRedstoneLevel(side, strong)`: a weak emission answers the weak read
+        // with its level and the direct read with 0; a strong one answers both.
+        let weak = Some(Emission {
+            level: 15,
+            strong: false,
+        });
+        assert_eq!(emission_signal(weak, false), 15);
+        assert_eq!(emission_signal(weak, true), 0);
+        let strong = Some(Emission {
+            level: 7,
+            strong: true,
+        });
+        assert_eq!(emission_signal(strong, false), 7);
+        assert_eq!(emission_signal(strong, true), 7);
+        assert_eq!(emission_signal(None, false), 0);
+        assert_eq!(emission_signal(None, true), 0);
+    }
+
+    #[test]
+    fn a_detector_takes_no_stack_or_regulator_augment() {
+        // `StackAugment.getMaxAugments` and `RegulatorAugment.getMaxAugments` both
+        // name the Detector: its operation reads no item count.
+        let detector = Module::new(ModuleKind::Detector, Relative::Front, Filter::any());
+        assert_eq!(detector.augment_limit(&AugmentKind::Stack), 0);
+        assert_eq!(detector.augment_limit(&AugmentKind::Regulator), 0);
+        let mut module = detector.clone();
+        assert!(!module.add_augment(AugmentKind::Stack));
+        assert!(!module.add_augment(AugmentKind::Regulator));
+        assert_eq!(module.augments().used(), 0);
     }
 }

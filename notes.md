@@ -3,7 +3,7 @@
 Class **content**, tier **machines**, core, priority P0.
 Ported from **Modular Routers** `modularrouters` 13.2.7+mc1.21.1
 (<https://github.com/desht/ModularRouters>, **MIT**, rank 0), Minecraft Java
-1.21.1 NeoForge. Status: `ported-partial` — eighteen slices, gaps recorded below.
+1.21.1 NeoForge. Status: `ported-partial` — nineteen slices, gaps recorded below.
 
 **Format since 2026-11-18: the Horizon SDK package** (`horizon-mod.toml` with `api = "0.2"`, one
 `src/lib.rs` `impl Hooks`, content at the package root), version **0.2.18** — 0.2.0 was the SDK
@@ -17,7 +17,8 @@ Module, 0.2.10 the targeted Sender Mk2, 0.2.11 the Regulator Augment's **sender*
 vacuum's review fix (all on 2026-11-23), 0.2.15 the Placer Module (2026-11-23) and
 0.2.16 the Breaker Module and 0.2.17 the Extruder Module Mk1 (both 2026-11-24), 0.2.18 the
 re-cut at pin `11cd443` with `sender_module_3` re-measured and still
-`blocked(cross-level-capability)` (2026-12-10, slice 18 below). Pin: SDK
+`blocked(cross-level-capability)` (2026-12-10, slice 18 below), 0.2.19 the Detector Module
+(2026-12-10, slice 19 below). Pin: SDK
 nightly `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, horizon-mixins
 `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, game 26.3 (0.2.17 and earlier named
 `0a875da91dbbfdcb7ba8c42c11341aa229af51a`, retired: its assets answer 404; the package
@@ -2801,7 +2802,8 @@ Every family the jar carries, against what this port does with it. `tested` name
 | **`sender_module_3`** (a targeted sender with `isRangeLimited()` false: no distance limit, the target in the router's world *or* a permitted dimension) | `blocked(cross-level-capability)` — probed in game, not shipped | the probe (§ *Blocked: the Sender Module Mk3*): the Mk3 kind installs, its readout prints **no `range=`** where the Mk2's prints `range=24`, and a same-level target **60 blocks** out receives all eight — but a target in the Overworld is unreachable from an End tick: `{loaded: 1b, in_place: 0b, capability: 0b, merge: "stale"}`, buffer 8 kept; the Mk2 keeps its 8 too (the differential) and a blacklisted dimension is refused |
 | **Flinger Module (the Dropper Module with a velocity: the same filtered stack thrown the same way, given the module's saved speed, pitch and yaw)** | **tested** | E2E V — eight stone in a flinger's buffer with `dir=front` on an east-facing router at **speed 1** land as **eight stone in a column past the adjacent block** with the buffer **0**; the identical flinger at **speed 0** leaves them in the **adjacent** block, exactly as a dropper does (the speed differential); a `dir=up` flinger (base pitch 90°) throws them **above the router** with **none east**; a **pitch 90** throw on a horizontal aim goes straight up and back into the adjacent block with none in the far column; a **yaw 60** throw lands **north** of the row and none in it; and a flinger whose whitelist names dirt keeps all **8** and throws **0** (the filter); its readout is `modularrouters:flinger_module dir=front target=east fling=speed=1 pitch=0 yaw=0`; `runtime::tests` cover `fling_velocity` for every quadrant, the speed scale and zero, ±pitch, ±yaw, the router-facing base of a tilted up/down fling and the spawn point, `Flinger::validated` at every bound, at infinity and at NaN, the shared `pick_drop` rule, and the save round trip (an out-of-range save reads as the default triple); `support::tests` the readout and the save |
 | **Extruder Module Mk1 (a redstone arm: powered it places the buffer's block one further along its direction per operation, unpowered it breaks the last one with its saved pickaxe and collects the drops into the buffer; reach 16, up to 32 with Range Augments)** | **tested** | E2E Y — one stone in the buffer with a redstone block behind a north-facing router puts `minecraft:stone` at `(281,100,-1)` and leaves the buffer **0**; the same rig with **no signal**, with a **dirt whitelist** and with **`dir=none`** places nothing and keeps its one stone; at a forced distance of 1 a **stone-tier stick refuses diamond ore** while an iron pickaxe takes one diamond; removing the signal returns the block to **air** and puts **1 cobblestone** in the buffer; readout names `range=16 pickaxe=…`, and its three-ingredient recipe crafts in a real table with the breaker consumed and a stick control empty. `runtime::tests` cover the kind, the 16/32 range and its clamp, the power rule and both offsets; `support::tests` the readout |
-| other modules not named above (`extruder_module_2`, `detector`, `distributor`, `energy_distributor`, `energy_output`, `fluid`/`fluid_2`, `player`, `activator`, `creative`) | not ported (a foreign/other id is carried and shown, never run) | gap 1 |
+| **Detector Module (emits its saved redstone level from the router block while the buffer's item passes its filter; default 15 weak, `dir=none` fills every face)** | **tested** | E2E Z — a lamp on the output face of a north-facing router with eight stone buffered **lights**, the router reads `can_emit=true`; a wire pair beyond it reads **exactly power 15 then 14**; a **dirt whitelist** and an **empty buffer** leave their lamps **dark** (the differentials; the empty rig still advertises `can_emit=true`, as upstream's `onCompiled` sets it); a **strong 7** conducts through a stone block to read **exactly power 7** on the wire beyond it; its readout names `detect=15 weak` / `detect=7 strong`, and its recipe crafts in a real table with the comparator consumed and a stick control empty. `runtime::tests` cover the emission rule (the buffer's filter test, the empty buffer, `dir=none` filling every face, a later detector overwriting a face), `Detector::validated` (an out-of-range level discards the whole setting), the weak/strong direct-read answers, and the kind's no-Stack/no-Regulator limits; `support::tests` the readout line and the save round trip |
+| other modules not named above (`extruder_module_2`, `distributor`, `energy_distributor`, `energy_output`, `fluid`/`fluid_2`, `player`, `activator`, `creative`) | not ported (a foreign/other id is carried and shown, never run) | gap 1 |
 | **Placer Module (buffer → one block in the module's direction: the item's block form is written into a replaceable state, one item per placement, down to the module's regulation amount)** | **tested** | E2E W — eight stone in a placer's buffer with `dir=front` on a north-facing router become **one stone block** at `(x,100,-1)`, the buffer **7**, and every later operation is refused because the block is occupied (the artefact's one-destination rule; the brief's "buffer 0 after eight operations" is arithmetically impossible and was not coded as a claim); the identical placer with **no direction** places nothing (buffer 8, air unchanged), a buffer of **stick** places nothing (no block form, buffer 8), a whitelist naming **dirt** places nothing (buffer 8), a placer whose destination **already holds stone** places nothing (buffer 8, block unchanged), `dir=up` places **above** the router with none north (buffer 7), and a Regulator Augment at **3** refuses a buffer of exactly three (buffer 3, air) and places one of **four** (buffer 3, stone) — the buffer's floor; the **Stack Augment is refused on the module itself** and its rig still takes exactly one item for its one placement, which is the row that was `blocked(module-kind)` until this slice; its readout is `modularrouters:placer_module dir=front target=north`, with `regulate=3 augments regulator` once augmented; `runtime::tests` cover `pick_place` (one per operation, the floor at/below the count, the filter, the empty buffer and no count parameter), the kind and its augment limits (none of the Stack Augment, one Regulator), the direction (`dir=none` has no face) and the target block; `support::tests` the readout lines |
 | **Breaker Module (block → buffer: the block in the module's direction is broken with its saved pickaxe and the drops that pass the filter go into the buffer)** | **tested** | E2E X — ten rigs at x=241…268: iron on stone reads **air** with **1 cobblestone** in the buffer; a dirt whitelist leaves the stone and the buffer at 0; glass breaks to air for no drops (the artefact's no-drops + blacklist branch); a **Regulator Augment amount 4 with a buffer already at 4** breaks nothing (`amount > count` is required), while X1's empty buffer breaks; `MatchType BLOCK` with a stone filter breaks and a cobble filter refuses the same stone while `MatchType ITEM` does the opposite; a **stick** in the pickaxe slot is the artefact's `Tiers.STONE` fallback and refuses diamond ore (`incorrect_for_stone_tool`) while an iron pickaxe takes **1 diamond**; `dir=none` breaks nothing; its readout names `pickaxe=` and `match=`, its recipe crafts in a real table with the pickaxe consumed and a stick control empty, and J2 gives and reads back the item; `runtime::tests` cover `break_decision` (drop-pass, no-drop/whitelist, the block-item match, the empty-whitelist refusal), `break_allowed` (inbound floor at/below/above), `MatchType`'s serialized names and `tool_tier`'s stone fallback, `support::tests` the readout and the saved settings |
 | **Speed Upgrade + Stack Upgrade items, and the router's five upgrade slots** (insert rules, per-slot limits, removal, the save) | **tested** | E2E L — right-click install changes `2 item(s) every 20 ticks` and a per-step `+2` against an un-upgraded router's `+1`; one Speed → `18 ticks`, four → `12 ticks`; a 360-tick window delivers 60 against 18; `upgrade … remove` hands the item back and the readout follows; a 5 × 9-speed save is `45 speed` at the 2-tick floor and a sixth upgrade is refused; a tagged upgrade this build does not run is refused; the slots survive a relaunch; `runtime::tests` cover the limits, the cut-to-five read and the carried foreign id |
@@ -2812,9 +2814,9 @@ Every family the jar carries, against what this port does with it. `tested` name
 | **Range Up/Down Augments and a module's four augment slots** (one kind per slot, the module's own per-augment limit, removal, the saved entry) | **tested** | E2E N — a Mk2 whose target is **14** blocks out moves nothing at `range=12` and **exactly one item per operation** after four Range Up augments (installed by sneak right-click) take it to `range=16`; one Range Down augment on a **12**-block target freezes the pull at `range=11` and comes back to the inventory when removed; a Sender Mk1's twelve-block scan only starts delivering at `range=16` with eight Range Up augments; a Range augment is refused on a module that is not ranged; a saved slot of fifteen reads as twelve (`range=24`, the hard maximum) and a fifth slot is cut; the augments survive a relaunch; `runtime::tests` cover the limits (12/11 for the Mk2, 8/7 for the Sender, 0 for the Mk1), the one-kind-per-slot rule, the carried foreign id and the capped read |
 | the three augment items and the five augment recipes (core, Range Up, Range Down, and the two conversions) | tested | E2E N1 (three items given and read back, the `augments` tag lists both) and J1 (each crafts its declared id and count ×4/×4/×4/×1/×1 in a real table, the grid empties, the distinctive ingredient is consumed, two wrong-ingredient controls craft nothing) → **now five items and seven recipes** with the Stack and Regulator Augments (below) |
 | **the Stack Augment and the count one operation moves** (`CompiledModule.getItemsPerTick`: `n > 0 ? min(1 << n, 64) : router`) | **tested** | E2E O — a Mk1 whose router holds one Stack Upgrade (`2 item(s) every 20 ticks`) and whose module holds two Stack Augments moves **exactly 4** per operation (7 operations, +4 each; a multiplying augment would move 8 and `sample_steps` fails on any other delta), the identical module with **no** upgrade moves **4 as well** while the plain Mk1 beside them moves **1**, a seventh augment in the slot is refused, six augments read `items=64` and one operation empties a 64-strong chest into the one-slot buffer, the count reads back after a relaunch and it moves four again; `runtime::tests` cover the override (4 not 8, 4 not 1), the 64 cap, the six-per-slot limit and the capped saved count; the Stack Augment's recipe and item are in N1/J1 |
-| the Stack Augment's `getMaxAugments = 0` modules (Detector, both Extruders, Breaker, Placer, both Fluid modules) | **the Placer (E2E W5) and the Breaker (E2E X) are tested in game**; the other five are `blocked(module-kind)` — unit-tested only | E2E W5: `/modularrouters augment 213 100 0 0 add stack` answers `Modular Router: module 0 does not take a stack augment`, the module's line keeps no `augments` segment, and its rig still takes exactly one item per placement (buffer 7 after two operations — a wrongly accepted augment's 2 would read 6). `runtime::tests::a_stack_augment_takes_six_per_slot_and_none_on_the_modules_that_count_no_items` still asserts all seven ids; the six kinds other than the Placer are gap 1, so no module in game can show their refusal yet |
+| the Stack Augment's `getMaxAugments = 0` modules (Detector, both Extruders, Breaker, Placer, both Fluid modules) | **the Placer (E2E W5), the Breaker (E2E X) and the Detector (slice 19) are implemented**; the other four are `blocked(module-kind)` — unit-tested only | E2E W5: `/modularrouters augment 213 100 0 0 add stack` answers `Modular Router: module 0 does not take a stack augment`, the module's line keeps no `augments` segment, and its rig still takes exactly one item per placement (buffer 7 after two operations — a wrongly accepted augment's 2 would read 6). `runtime::tests::a_stack_augment_takes_six_per_slot_and_none_on_the_modules_that_count_no_items` still asserts all seven ids, and slice 19's `a_detector_takes_no_stack_or_regulator_augment` asserts the refusal on the Detector kind the game now runs; the Extruder Mk2 and both Fluid modules are gap 1, so no module in game can show their refusal yet |
 | **the Regulator Augment and a module's saved regulation amount** (`getRegulationAmount`: the amount only with the augment; `findItemToPull` refuses an operation that would drop the source below it; `CompiledSenderModule1.execute` tops the **target** up to it) | **tested** | E2E P — a Mk1 whose chest holds twelve stone, with the augment (installed by sneak right-click) and `/modularrouters regulate … 3`, ends with **nine in its buffer and three in the chest**; the identical rig with no augment empties the chest into its buffer (**12 / 0**, the differential), `regulate` is refused on a module without the augment, and a chest of **exactly three is never touched** (the boundary); the amount is named `regulate=3` only with the augment and survives the save; **and on a sender the same amount is the target's floor** — E2E S: a Mk1 sending into a chest of six with an amount of ten adds **exactly four and stops** (chest 10, buffer 4), the identical Mk1 with **no** augment empties all eight into it (**14 / 0**, the differential), a chest already holding the amount takes **nothing** (**10 / 8**, the boundary), a Sender Mk2 with the same amount and a selected chest does the same (**10 / 4**), and re-setting the amount answers that it is already set; `runtime::tests` cover the whole-operation rule (`6 − 4 < 3` refuses), the two-slot total, `keep = 0`, the send quota (`0`, `4`, the items cap, `0` at the amount) and the one-per-slot limit with none on the Detector/Extruder Mk2; `support::tests` cover the saved amount and the readouts on both halves |
-| the Regulator Augment's `getMaxAugments = 0` half (the Detector and the Extruder Mk2) | `blocked(module-kind)` — unit-tested only (the **one-fits** half is shown on the Placer in E2E W8/W9) | `runtime::tests::a_regulator_augment_fills_one_slot_and_none_on_the_detector_and_the_second_extruder` asserts the two ids take none (and every other id, including a carried one, takes one); neither of those two kinds is implemented here (gap 1), so no module in game can show their refusal. E2E W8/W9 installs one on a placer and its amount is the buffer's floor |
+| the Regulator Augment's `getMaxAugments = 0` half (the Detector and the Extruder Mk2) | the Detector half is unit-tested at the implemented kind (slice 19); the Extruder Mk2 half stays `blocked(module-kind)` (the **one-fits** half is shown on the Placer in E2E W8/W9) | `runtime::tests::a_regulator_augment_fills_one_slot_and_none_on_the_detector_and_the_second_extruder` asserts the two ids take none (and every other id, including a carried one, takes one), and slice 19's `a_detector_takes_no_stack_or_regulator_augment` asserts the refusal on the Detector module itself; the Extruder Mk2 is gap 1, so no module in game can show its refusal. E2E W8/W9 installs one on a placer and its amount is the buffer's floor |
 | the other 7 augments (Mimic, Pickup Delay, Redstone, Fast Pickup, Filter Round Robin, Pushing, XP Vacuum) | not ported (a tagged augment is carried inertly, one per slot, and its saved count is kept) | gap 3 |
 | the router screen and every module screen | not ported | gap 4 (commands + a right-click readout stand in) |
 | item beams, particles, sounds | not ported | gap 5 |
@@ -2872,7 +2874,7 @@ binary does not list the port's own tests.
 ## Gaps (not in this slice)
 
 1. **Modules**: `sender_module_3` (**blocked**, see below),
-   `extruder_1`/`_2`, `detector`, `distributor`, `energy_distributor`,
+   `extruder_2`, `distributor`, `energy_distributor`,
    `energy_output`, `fluid`/`fluid_2`, `player`, `activator`, `creative` — and
    their settings screens. **`breaker_module` ships** (slice 16, E2E X): it breaks
    the block in its direction with its saved pickaxe and puts the drops that pass
@@ -2890,6 +2892,16 @@ binary does not list the port's own tests.
    the module screen (gap 4/6). The block is placed at its default state, not by
    the item's `useOn` (the Placer's deviation). **`extruder_module_2`** (a template
    buffer of ghost blocks) remains a gap.
+   **`detector_module` ships** (slice 19, E2E Z): while the buffer's item
+   passes its filter it emits its saved level (default 15, weak; `/modularrouters
+   detector <pos> <slot> <level> <weak|strong>`) from the router block in its
+   direction (`dir=none` fills every face), through the pin's `block_signal` /
+   `is_signal_source` hooks and the block's `can_emit` state. The emission is
+   resolved on the operation tick into a per-position cache the hook answers
+   from (the hook may not read the world), and a change calls
+   `update_neighbors` — upstream's `handleRedstoneEmission`, strong faces
+   included. **The brief's chest-count premise was wrong** and was not coded:
+   the jar counts nothing in a chest; it tests the *buffer* (see slice 19).
    **`sender_module_3` is `blocked(cross-level-capability)`**: probed in game on 2026-11-23 (see
    *Blocked: the Sender Module Mk3*). The kind, its unlimited target rule and its no-`range=` readout
    all work and a same-level target 60 blocks out receives items, but an End tick cannot reach an
@@ -2977,9 +2989,12 @@ binary does not list the port's own tests.
 5. **Item beams** (`ItemBeamMessage`) and module particles/sounds: upstream draws
    a beam per operation; the pin has no server→client particle path for a mod
    here, so nothing is drawn.
-6. **Redstone behaviour** (`ALWAYS`/`HIGH`/`LOW`/`PULSE`, the `can_emit` state
-   and Detector emission), **eco mode** (100-tick idle slow-down) and the
-   **security upgrade** (owner/permit list).
+6. **Redstone behaviour** (`ALWAYS`/`HIGH`/`LOW`/`PULSE` gating, **eco mode**
+   (100-tick idle slow-down) and the **security upgrade** (owner/permit list).
+   The `can_emit` state and Detector emission **ship** (slice 19): the pin's
+   `BlockPart::block_signal`/`is_signal_source` hooks are the honoured
+   emission route, measured in `detector-emission/can_emit-measurement.log`;
+   only the modes that gate *modules* (not the detector's own output) remain.
 7. **Buffer semantics**: the buffer merges by item id only (upstream merges
    id + components); the buffer's items drop on break (upstream also copies the
    installed modules/upgrades into the dropped item through
@@ -3367,29 +3382,168 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Package 0.2.18: **172,447 B**, SHA-256 `6a6593aa51887c848d461fd52e6b2762de4dad9e6b6fbf6573eec877408fd425`,
 141 entries, no `Cargo.lock`.
 
+## Slice 19 (2026-12-10) — the Detector Module: the emission route exists (0.2.19)
+
+Slice chosen from this file's own `## Next slice` — gap 1's `detector_module` and gap 6's
+*"the `can_emit` state and Detector emission"*. Tier fit: **machines**, the ledger row — the
+module's saved entry, the router's buffer and tick, one carried item, and a signal
+answer on the router block; no new machine or renderer. The brief also offered the
+`blocked(can_emit)` exit if no honoured emission route existed — **measured first, and it
+exists**, so the slice implements instead. One brief premise was wrong and was not coded:
+the detector counts nothing in a chest. Upstream's `CompiledDetectorModule.execute` tests
+the **router's buffer** against its filter and emits a fixed saved level; the in-game
+assertion below follows the jar, not the brief's chest.
+
+**The measurement** (`../_shared/evidence/modularrouters/detector-emission/can_emit-measurement.log`,
+pin `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`): `surface.json` (819 hooks) has **0**
+`can_emit`/`set_signal`/`emit_signal` — the names this port's gap list searched — but
+**`hook:block_signal` and `hook:is_signal_source` exist**, with
+`LevelRef::update_neighbors` beside them. Their docs are the vanilla contract:
+`block_signal` may change the signal a block gives on a face, weak (`getSignal`) or
+direct (`getDirectSignal`), clamped 0–15; `is_signal_source` lets redstone wire connect.
+The SDK dispatch (`mod_api_generated.rs:11497`), the pin's own fixture
+(`signal_game_thread.rs`) and six shipped ports in this tree (`morered`, `glassential`,
+`little_big_redstone`, `redstonepen`, `rftoolspower`, `ironfurnaces`, …) all override
+them in game. So the route is honoured under the vanilla names; the `can_emit` *name*
+being absent from the surface was never the capability's absence. `LevelRef::signal`
+(the read the Extruder Mk1 uses) is the other half of the same surface.
+
+### The artefact's rule, re-read
+
+At `a26024345ee5d565bb79bf48e5a7fe37a27bba90` (the commit slices 5–18 read):
+
+| upstream | what it says | used for |
+|---|---|---|
+| `logic/compiled/CompiledDetectorModule.execute` | `if (!getFilter().test(stack)) return false; router.emitRedstone(getDirection(), getSignalLevel(), STRONG-or-WEAK)`; `shouldExecute()` is always true | `runtime::detector_emissions` |
+| same, `DetectorSettings` | `DEFAULT = (15, false)`; `validate()` returns the whole `DEFAULT` when the level leaves 0–15 | `Detector::validated` |
+| `item/module/DetectorModule.java` | `isOmniDirectional()` true; a plain `ModuleItem` (directional, not ranged, not targeted) | the tick runs it before direction resolution, like the Vacuum |
+| `block/ModularRouterBlock.java:61,193-211` | `CAN_EMIT` boolean property; `isSignalSource := CAN_EMIT`; `getSignal`/`getDirectSignal` answer the block entity's per-face level, `-1` (vanilla) when `!canEmit` | the block's new `can_emit` property + `block_signal`/`is_signal_source` |
+| `block/tile/ModularRouterBlockEntity.java` `emitRedstone`/`handleRedstoneEmission`/`onCompiled` | `NONE` direction fills every face, otherwise the one absolute face; a change notifies the block's neighbours, and a strong face's far neighbour too; compiling a detector sets `canEmit` | `detector_emissions` + `publish_detector` |
+| `logic/filter/Filter.java:90` | `test(empty stack)` is false | an empty buffer emits nothing |
+| `data/modularrouters/recipe/detector_module.json` | shapeless `blank_module` + `minecraft:comparator` → **1** | the carried recipe in 26.3's bare-string form |
+
+### How it works here
+
+- **`src/runtime.rs`** — `ModuleKind::Detector`, `Detector { level, strong }` with
+  `validated()`, `detector_emissions(modules, buffer, facing)` (slot order, a later
+  detector overwriting a face, `dir=none` filling all six), and
+  `emission_signal(out, direct)` (the weak read answers the level; the direct read
+  answers it only when strong — `getRedstoneLevel`). The Detector takes no Stack and
+  no Regulator augment, as upstream's lists say.
+- **`src/support.rs`** — the tick collects each detector's emission at its own slot
+  (reading the buffer as it stands then, as upstream does), then `publish_detector`
+  caches the per-face answer, mirrors `can_emit` into the block state, and calls
+  `update_neighbors` on change (the far neighbour too for a strong face). The cache
+  exists because `block_signal` "may not read or change the world" and a block
+  entity's compound is not reachable through its `LevelHost` — the same shape
+  `morered` keeps its wire power in. `is_signal_source` answers from the `can_emit`
+  state text, as upstream answers from the property. `/modularrouters detector
+  <pos> <slot> <level> <weak|strong>` is the module screen's two fields; the readout
+  names `detect=<level> <weak|strong>`. The module's settings ride in its saved entry
+  (`Detector: {level, strong}`), written only for a detector.
+- **Content** — the item definition, item model, the jar's three-layer model and
+  texture (MIT, rank 0), the shapeless recipe, its `modularrouters:modules` tag entry,
+  lang and the creative tab; the block gains the `can_emit` boolean upstream declares
+  (the existing eight blockstate variants bind by their `active`/`facing` subset, as
+  `morered`'s `power` posts prove partial keys bind).
+
+### TDD, in the order the ruling asks for
+
+**Red, unit** — the four runtime tests and two support tests above, written before any
+of the names existed (`detector-emission/slice19-test-red.log`, **52 errors**, exit 101).
+
+**Red, in game** — phase Z written first and run on the shipped **0.2.18** game
+(`modularrouters-e2e/e2e-red-detector.log`): the item is not in that package.
+
+```
+== Z: the Detector Module — a redstone emission while the buffer passes its filter ==
+  Unknown module 'modularrouters:detector_module': …
+FAIL: expected the reply to say 'Modular Router: modularrouters:detector_module in slot 0'
+EXIT:1
+```
+
+Then the minimal implementation, then the same phase green.
+
+### In game, at 11cd443 (`tools/e2e.sh`, full leg `modularrouters-e2e/e2e-launcher-0.2.19.log`)
+
+```
+== Z: the Detector Module — a redstone emission while the buffer passes its filter ==
+  Z1 (lamp, 8 stone):           lamp minecraft:redstone_lamp[lit=true], router modularrouters:modular_router[active=true,can_emit=true,facing=north]
+  Z2 (wire pair):               minecraft:redstone_wire[…,power=15,…] / minecraft:redstone_wire[…,power=14,…]
+  Z3 (whitelist dirt):          lamp minecraft:redstone_lamp[lit=false]
+  Z4 (empty buffer):            lamp minecraft:redstone_lamp[lit=false], router modularrouters:modular_router[active=false,can_emit=true,facing=north]
+  Z5 (strong 7 via stone):      wire minecraft:redstone_wire[…,power=7,…]
+  detector module: a blank module and a comparator, shapeless -> {"count": 1, "item": "modularrouters:detector_module", "slot": 200}
+PASS: … EXIT:0
+```
+
+**Why the assertions can fail.** (1) The 0.2.18 run above refuses the install (`EXIT:1`).
+(2) **Z2/Z5 are exact, not boolean**: the wire pair reads `power=15` then `14` — the
+jar's default level with one step of vanilla decay — and the strong rig reads exactly
+`power=7` two blocks out through a stone conductor, which a weak emission cannot do
+and a wrong level cannot fake. (3) **Z3/Z4 are the differentials**: the identical
+detector with a dirt whitelist, and with an empty buffer, leave their lamps dark while
+Z1's lights — so the light is the filter test on the buffer, not the install. (4) Z4's
+router still reads `can_emit=true` with a dark lamp: the source flag follows the
+*installed detector* (upstream's `onCompiled`), the level follows the buffer.
+`SELFTEST=detector` inverts Z1's lit assertion (`FAIL: SELFTEST: the detector lit the
+lamp, so the check is alive`, `EXIT:1`, `modularrouters-e2e/e2e-selftest-detector-0.2.19.log`),
+and the unmodded control game in the same leg knows neither block nor item.
+
+**One deviation, recorded honestly:** an emission computed on the operation tick is
+cached in memory, so between a chunk load and that router's first operation tick (at
+most `tickRate` ticks) `block_signal` answers 0. Upstream reads its block entity live.
+The tick reaches every loaded router within one interval, and the in-game leg waits
+140 ticks; nothing else observes the window.
+
+### Ladder (every compile step in a `build-slot.sh` lease, `CARGO_INCREMENTAL=0`; the launcher game build ran `BUILD_LOCAL=1`, as every slice's has — it drives the local launcher cache the remote runner cannot)
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| measure | surface/SDK grep for the emission route at `11cd443` | route exists (`block_signal`/`is_signal_source`/`update_neighbors`); verdict: implement | `detector-emission/can_emit-measurement.log` |
+| red, unit | `cargo test --offline` before the names existed | **52 errors**, exit 101 | `detector-emission/slice19-test-red.log` |
+| red, in game | `tools/e2e.sh` phase Z on the **0.2.18** game | `Unknown module 'modularrouters:detector_module' …`, `FAIL`, `EXIT:1` | `modularrouters-e2e/e2e-red-detector.log` |
+| tests | `cargo test --offline` | **103 passed**, 0 failed | `detector-emission/slice19-test.log` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, **0 warnings** | `detector-emission/slice19-clippy.log` |
+| format | `rustfmt --edition 2024 src/{lib,support,runtime}.rs` + `cargo fmt --check` | exit 0 | `detector-emission/slice19-fmt.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` (twice) | second build `cmp`-identical, **180,875 B** | `detector-emission/slice19-build.log` |
+| registry check | `cargo horizon-mod check modularrouters.hmod` | `modularrouters 0.2.19 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, exit 0 | `detector-emission/slice19-check-fits.log` |
+| fits the pin | `… fits modularrouters.hmod --build 11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` | `11cd443  made for`, exit 0; **146 entries**, no `Cargo.lock` | `detector-emission/slice19-fits.log`, `slice19-entries.txt` |
+| gate | `python3 ports/tools/verify-sdk-package.py modularrouters` | **1/1**, exit 0 | this session |
+| manifest bump | `launcher-game.sh build modularrouters` | `Compiling modularrouters (1 of 1)`; `native build … on 11cd443: modularrouters 0.2.19` | `detector-emission/slice19-launcher-build.log` |
+| the leg | `tools/e2e.sh` (full, phases A–Z, J1–J4, K, L) | **PASS** + `EXIT:0` | `modularrouters-e2e/e2e-launcher-0.2.19.log` |
+| the counterfactual | `SELFTEST=detector ONLY=Y tools/e2e.sh` | `FAIL: SELFTEST: the detector lit the lamp, so the check is alive` + `EXIT:1` | `modularrouters-e2e/e2e-selftest-detector-0.2.19.log` |
+| the logs | `check-e2e-logs.py modularrouters --strict` and `… modularrouters-e2e --strict` | exit 0 (8/8 and 82/82; the two 0.2.19 logs are also copied into `repin-11cd443/` for `check-slice.py`, the slice-18 pattern, with the FAIL verdict repeated at the tail as that checker requires) | this session |
+
+Evidence hygiene note: `repin-11cd443/e2e-selftest.log` was a one-line build-slot stub
+(the real slice-18 selftest log is `modularrouters-e2e/e2e-selftest-0.2.18.log`); it
+failed the strict tail check, so it was renamed to `repin-selftest-launch-note.txt`
+(bytes preserved, nothing fabricated).
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Package 0.2.19: **180,875 B**, SHA-256 `93e1e8c0d71c2d84b7e2dc8b137d5f331124c45918806acf4a4c2072f9ddf5e4`,
+146 entries, no `Cargo.lock`.
+
 ## Next slice
 
-Gap 1's `detector_module` (the redstone-emitting counter), from the gap list:
-*"**Modules**: … `detector_module` …"* and gap 6 — *"**Redstone behaviour**
-(`ALWAYS`/`HIGH`/`LOW`/`PULSE`, the `can_emit` state and Detector emission)"*. That
-re-check of `sender_module_3` asked for here last slice is **done** (slice 18 above:
-still `blocked(cross-level-capability)` at `11cd443`), so the detector is the next
-faithful, tier-fitting entry: **machines** (the module's saved entry, the router's
-tick, one carried item, and a signal read/write on the target block). Measure first
-whether gap 6 has opened at the pin: at `11cd443`, `surface.json` has 0 hits for
-`can_emit`/`set_signal`/`emit_signal`, but `LevelRef::signal` (read) exists and the
-Extruder Mk1 already reads neighbour power that way — so check whether a blockstate
-signal/power property on the router's own template block is the emission route the
-pin honours, and stop `blocked(can_emit)` with that grep if it is not. In-game
-assertion that would prove it: install a detector `dir=front` (north) with a chest
-at `(x,100,-1)` holding a known count, wait a bounded window (≥5 operations), then
-read the emitted strength two ways — `ctl block` on the detector (its declared
-signal/power state) and a redstone lamp on the detector's output face (lit iff
-strength > 0) — asserting the exact strength the jar's rule gives for that count,
-with an empty chest (strength 0, lamp dark) as the differential and
-`SELFTEST=detector` inverting the lit assertion to `FAIL`/`EXIT:1`.
-`extruder_module_2` (a template buffer of ghost blocks, a menu and a component)
-stays the slice after that.
+Gap 1's `extruder_module_2` (the template-buffer extruder), from the gap list:
+*"**Modules**: … `extruder_1`/`_2` …"* with **`extruder_module_1` shipped** (slice 17) and
+**`extruder_module_2`** (a template buffer of ghost blocks) the remaining extruder.
+Tier fit: **machines** — a second buffer of saved ghost blocks beside the router's own,
+one carried item and the tick; no new machine or renderer. Gauged first on the two
+surfaces it needs: a placeable ghost-block list in the module's saved entry (the
+Extruder Mk1's `ExtruderDist` and the Placer's write path show the shape) and a
+copy-from-template operation with no stack augment (both Extruders take none). The
+in-game assertion that would prove it: install an extruder Mk2 `dir=front` (north) on a
+router facing north with a template holding one stone block, a source chest of eight
+stone at `(x,100,-2)` and air at `(x,100,-1)`; after enough operations assert the block
+at `(x,100,-1)` reads `minecraft:stone`, the chest still holds **8** (the template is
+copied, never consumed), the router's buffer reads **empty**, and a template holding
+dirt leaves `(x,100,-1)` air (the filter differential) — with `SELFTEST=extruder2`
+inverting the placed-block assertion to `FAIL`/`EXIT:1`. If the ghost-template save
+cannot be expressed, stop `blocked(template-buffer)` with that measurement instead of
+shipping an inert item.
 
 ### Historical (superseded) next-slice text
 

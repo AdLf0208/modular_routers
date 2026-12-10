@@ -53,6 +53,7 @@ FLINGER_MODULE = "modularrouters:flinger_module"
 PLACER_MODULE = "modularrouters:placer_module"
 BREAKER_MODULE = "modularrouters:breaker_module"
 EXTRUDER1_MODULE = "modularrouters:extruder_module_1"
+DETECTOR_MODULE = "modularrouters:detector_module"
 
 
 def main() -> int:
@@ -456,6 +457,17 @@ def main() -> int:
         ],
         EXTRUDER1_MODULE, 1, BREAKER_MODULE,
     )
+    # The Detector Module: a blank module and a comparator, shapeless (the
+    # jar's own recipe). Its emission is phase Z's business, not the table's.
+    check(
+        "detector module: a blank module and a comparator, shapeless",
+        [(BLANK, 1), ("minecraft:comparator", 1)],
+        [
+            (BLANK, every(GRID["tl"])),
+            ("minecraft:comparator", every(GRID["mm"])),
+        ],
+        DETECTOR_MODULE, 1, "minecraft:comparator",
+    )
 
     # --- controls: a wrong ingredient leaves the result empty ----------------
     empty_control(
@@ -614,6 +626,11 @@ def main() -> int:
         ],
     )
     empty_control(
+        "detector module with a stick where the comparator goes",
+        [(BLANK, 1), ("minecraft:stick", 1)],
+        [(BLANK, every(GRID["tl"])), ("minecraft:stick", every(GRID["mm"]))],
+    )
+    empty_control(
         "vacuum module with a stick where the ender eye goes",
         [(BLANK, 1), ("minecraft:hopper", 1), ("minecraft:stick", 1)],
         [
@@ -627,8 +644,8 @@ def main() -> int:
         for line in failures:
             print(f"  FAIL {line}", file=sys.stderr)
         return 1
-    print("  twenty-four carried recipes craft their declared id and count, the grid empties,")
-    print("  each distinctive ingredient is consumed, and seventeen wrong-ingredient controls craft nothing")
+    print("  twenty-five carried recipes craft their declared id and count, the grid empties,")
+    print("  each distinctive ingredient is consumed, and nineteen wrong-ingredient controls craft nothing")
     return 0
 
 

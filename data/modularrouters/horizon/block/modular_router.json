@@ -9,9 +9,10 @@
   },
   "state_properties": {
     "active": { "type": "boolean" },
+    "can_emit": { "type": "boolean" },
     "facing": { "type": "enum", "values": ["north", "east", "south", "west"] }
   },
-  "default_state": { "facing": "north" },
+  "default_state": { "facing": "north", "can_emit": "false" },
   "shapes": { "default": [[0, 0, 0, 1, 1, 1]] },
   "item": true
 }

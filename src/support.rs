@@ -15,27 +15,29 @@
 //! — are [`crate::runtime`]'s; this file reads the world, calls those rules and
 //! writes the result back.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Mutex, OnceLock};
 
 use mod_api::{
-    BlockEntityPart, BlockEntityTickEvent, BlockEntityTicksEvent, BlockKey, BlockPart, BlockState,
-    BlockUpdateFlags, Capability, Command, CommandArgumentValue, Compound, Direction, Flow,
-    GameMode, Hand, Host, HostBlockStates, HostSide, HostTransaction, ITEMS, Identifier, ItemKey,
-    ItemResource, ItemStack, LevelHost, LevelRef, ModContainer, PlayerRef, Registrar,
-    ResourceHandler, RightClickBlockEvent, RunModCommandEvent, ServerHost, StateForPlacementEvent,
-    Tag, Text,
+    BlockEntityPart, BlockEntityTickEvent, BlockEntityTicksEvent, BlockKey, BlockPart,
+    BlockSignalEvent, BlockState, BlockUpdateFlags, Capability, Command, CommandArgumentValue,
+    Compound, Direction, Flow, GameMode, Hand, Host, HostBlockStates, HostSide, HostTransaction,
+    ITEMS, Identifier, IsSignalSourceEvent, ItemKey, ItemResource, ItemStack, LevelHost, LevelRef,
+    ModContainer, NeighbourUpdate, PlayerRef, Registrar, ResourceHandler, RightClickBlockEvent,
+    RunModCommandEvent, ServerHost, StateForPlacementEvent, Tag, Text,
 };
 
 use crate::runtime::{
-    AUGMENT_SLOTS, Augment, AugmentKind, Augments, BUFFER_SLOTS, Break, DEFAULT_PICKAXE, Dropped,
-    EXTRUDER1_BASE_RANGE, FACE_COUNT, FACE_NAMES, Face, Facing, Filter, Flinger, MAX_FILTER_ITEMS,
-    MODULE_SLOTS, MatchType, Module, ModuleKind, Pos, Relative, Slot, Stack, Target, UPGRADE_SLOTS,
-    Upgrade, UpgradeKind, Upgrades, VacuumOp, break_allowed, break_decision, buffer_after_pull,
-    buffer_after_send, drop_point, extruder_break_offset, extruder_place_offset,
-    extruder_should_extend, face_of_normal, facing_for_placement, facing_of_state, fling_velocity,
-    in_range, is_operation_tick, items_per_operation, parse_pos, phase_of, pick_drop, pick_place,
-    pick_pull, pick_send, pick_void, scan_positions, send_quota, side_towards, step, tick_rate,
-    tool_tier, vacuum_box, vacuum_centre,
+    AUGMENT_SLOTS, Augment, AugmentKind, Augments, BUFFER_SLOTS, Break, DEFAULT_PICKAXE, Detector,
+    Dropped, EXTRUDER1_BASE_RANGE, Emission, FACE_COUNT, FACE_NAMES, Face, Facing, Filter, Flinger,
+    MAX_FILTER_ITEMS, MODULE_SLOTS, MatchType, Module, ModuleKind, Pos, Relative, Slot, Stack,
+    Target, UPGRADE_SLOTS, Upgrade, UpgradeKind, Upgrades, VacuumOp, break_allowed, break_decision,
+    buffer_after_pull, buffer_after_send, detector_emissions, drop_point, emission_signal,
+    extruder_break_offset, extruder_place_offset, extruder_should_extend, face_of_normal,
+    facing_for_placement, facing_of_state, fling_velocity, in_range, is_operation_tick,
+    items_per_operation, parse_pos, phase_of, pick_drop, pick_place, pick_pull, pick_send,
+    pick_void, scan_positions, send_quota, side_towards, step, tick_rate, tool_tier, vacuum_box,
+    vacuum_centre,
 };
 
 /// The router block (and its item).
@@ -44,6 +46,10 @@ const ROUTER: &str = "modularrouters:modular_router";
 const ACTIVE: &str = "active";
 /// The block state property holding the router's facing.
 const FACING: &str = "facing";
+/// The block state property upstream calls `CAN_EMIT` (`ModularRouterBlock.CAN_EMIT`):
+/// true while a Detector Module is installed, which is also what
+/// `isSignalSource` answers.
+const CAN_EMIT: &str = "can_emit";
 /// `ModularRouterBlockEntity.NBT_MODULES`.
 const KEY_MODULES: &str = "Modules";
 /// Upstream's own key for the five upgrade slots (`NBT_UPGRADES`): a list of
@@ -92,6 +98,13 @@ const FLINGER_YAW: &str = "yaw";
 const MODULE_BREAKER: &str = "Breaker";
 const BREAKER_PICKAXE: &str = "pickaxe";
 const BREAKER_MATCH: &str = "match";
+/// A detector's two settings inside its `Modules` entry: upstream keeps the
+/// pair in the module item's `DETECTOR_SETTINGS` component; this port keeps a
+/// module's settings in the router's save, so they ride beside `dir` and
+/// `filter` as `{level, strong}`.
+const MODULE_DETECTOR: &str = "Detector";
+const DETECTOR_LEVEL: &str = "level";
+const DETECTOR_STRONG: &str = "strong";
 
 /// The component id a targeted module carries its selected block in, for
 /// `Hooks::component_types` to register.
@@ -140,8 +153,68 @@ struct Router;
 /// twice"), which crashed the world at load in 0.2.0.
 struct RouterEntity;
 
+/// What every router's Detector Modules currently emit, by (dimension,
+/// position) and absolute face. `block_signal` is asked from inside the
+/// level's update and may not read the world ("answer from your own state"),
+/// and a block entity's saved compound is not reachable through its
+/// `LevelHost`, so the tick publishes each router's emission here — the cache
+/// `morered`'s wires keep the same way — and the hook answers from it. An
+/// absent entry is no emission, which is also the answer before a router's
+/// first operation tick after a load.
+/// One router's emission cache key and value (`detector_out` above).
+type DetectorCache = HashMap<(String, [i32; 3]), [Option<Emission>; FACE_COUNT]>;
+
+static DETECTOR_OUT: OnceLock<Mutex<DetectorCache>> = OnceLock::new();
+
+fn detector_out() -> &'static Mutex<DetectorCache> {
+    DETECTOR_OUT.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 #[mod_api::horizon_part]
 impl BlockPart for Router {
+    /// `BlockState.getSignal` / `getDirectSignal`: upstream's
+    /// `ModularRouterBlock.getSignal` answers the block entity's per-face
+    /// detector level (weak or strong, by the read), or vanilla's when no
+    /// detector may emit. The level this port resolved on the operation tick
+    /// lives in [`detector_out`]; a face no detector filled answers 0.
+    fn block_signal(&self, level: &dyn LevelHost, event: &mut BlockSignalEvent) {
+        if level.state_block(event.state) != Some(ROUTER) {
+            return;
+        }
+        let Some(face) = Direction::ALL
+            .iter()
+            .position(|direction| *direction == event.face)
+        else {
+            return;
+        };
+        let key = (
+            event.dimension.key().id().to_string(),
+            [event.pos.x, event.pos.y, event.pos.z],
+        );
+        let out = detector_out()
+            .lock()
+            .expect("the detector emission cache is never held across a panic")
+            .get(&key)
+            .and_then(|faces| faces[face]);
+        event.signal = emission_signal(out, event.direct);
+    }
+
+    /// `BlockState.isSignalSource`: upstream answers the `can_emit` state, so
+    /// a router with a Detector Module installed is one even while it emits
+    /// nothing (an empty or refused buffer), and redstone wire beside it
+    /// connects. The state is the only thing this hook is told, so the answer
+    /// is parsed from its text.
+    fn is_signal_source(&self, level: &dyn LevelHost, event: &mut IsSignalSourceEvent) {
+        if level.state_block(event.state) != Some(ROUTER) {
+            return;
+        }
+        if let Some(text) = level.state_string(event.state)
+            && text.contains("can_emit=true")
+        {
+            event.source = true;
+        }
+    }
+
     /// `getStateForPlacement`: a placed router faces the opposite of its placer,
     /// as upstream's `ctx.getHorizontalDirection().getOpposite()` does.
     fn state_for_placement(
@@ -283,6 +356,28 @@ fn read_breaker(entry: &Compound) -> Break {
     )
 }
 
+/// A detector's settings (`DetectorSettings`), read through
+/// [`Detector::validated`] so a saved level outside 0–15 behaves as the
+/// item's component does when it is read: the default (15, weak).
+fn read_detector(entry: &Compound) -> Detector {
+    let Some(Tag::Compound(settings)) = entry.get(&MODULE_DETECTOR.into()) else {
+        return Detector::DEFAULT;
+    };
+    Detector {
+        level: int(settings, DETECTOR_LEVEL).unwrap_or(15),
+        strong: matches!(settings.get(&DETECTOR_STRONG.into()), Some(Tag::Byte(1))),
+    }
+    .validated()
+}
+
+/// Write a detector's settings into the module's saved entry.
+fn write_detector(entry: &mut Compound, detector: Detector) {
+    let mut settings = Compound::new();
+    settings.insert(DETECTOR_LEVEL.into(), Tag::Int(detector.level));
+    settings.insert(DETECTOR_STRONG.into(), Tag::Byte(i8::from(detector.strong)));
+    entry.insert(MODULE_DETECTOR.into(), Tag::Compound(settings));
+}
+
 /// Write a breaker's settings into the module's saved entry.
 fn write_breaker(entry: &mut Compound, breaker: &Break) {
     let mut settings = Compound::new();
@@ -398,7 +493,8 @@ fn read_modules(nbt: &Compound) -> Vec<Module> {
             let module = Module::new(kind, direction, Filter::new(whitelist, items))
                 .with_regulation(count(entry, MODULE_REGULATE))
                 .with_flinger(read_flinger(entry))
-                .with_breaker(read_breaker(entry));
+                .with_breaker(read_breaker(entry))
+                .with_detector(read_detector(entry));
             let module = match read_target(entry) {
                 Some(target) => module.with_target(target),
                 None => module,
@@ -444,6 +540,9 @@ fn write_modules(nbt: &mut Compound, modules: &[Module]) {
             // decides what its arm can harvest on the way back in.
             if matches!(module.kind, ModuleKind::Breaker | ModuleKind::Extruder1) {
                 write_breaker(&mut entry, module.breaker());
+            }
+            if matches!(module.kind, ModuleKind::Detector) {
+                write_detector(&mut entry, module.detector());
             }
             if let Some(target) = &module.target {
                 write_target(&mut entry, target);
@@ -1500,6 +1599,11 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
     let router_items = items_per_operation(upgrades.stack());
     let dimension = level.dimension().id(&*host).unwrap_or_default();
     let mut worked = false;
+    // What the installed Detector Modules emit this cycle, filled in slot
+    // order as each one runs (`CompiledDetectorModule.execute` reads the
+    // buffer as it stands at its own slot).
+    let mut emissions = [None; FACE_COUNT];
+    let mut can_emit = false;
     for module in &modules {
         // A module's Stack Augments override the router's count
         // (`CompiledModule.getItemsPerTick`); without one the router's is used.
@@ -1537,6 +1641,25 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
             // `setupTargets` never returns an empty list).
             ModuleKind::Vacuum => {
                 vacuum_from_ground(host, level, pos, facing, module, &mut event.entity, items)
+            }
+            // A detector reads the buffer as it stands at its slot and emits
+            // from the router block; like the vacuum it is omni-directional
+            // (`isOmniDirectional`, and `dir=none` fills every face), so it
+            // runs before the direction is resolved. Installing one is also
+            // what lets the block emit at all (`canEmit`, upstream's
+            // `onCompiled`).
+            ModuleKind::Detector => {
+                can_emit = true;
+                let buffer = buffer_stack(&*host, &event.entity);
+                let mine =
+                    detector_emissions(std::slice::from_ref(module), buffer.as_ref(), facing);
+                let ran = mine.iter().any(Option::is_some);
+                for (face, out) in emissions.iter_mut().zip(mine) {
+                    if out.is_some() {
+                        *face = out;
+                    }
+                }
+                ran
             }
             // A module this port does not implement: its operation belongs to the
             // mod that owns it. This port keeps it installed and leaves it alone.
@@ -1629,7 +1752,71 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
     // write them back whatever happened this tick, so an extended bridge survives
     // a relaunch and a withdrawn one leaves no stale distance behind.
     write_extension(&mut event.entity.nbt, &extension);
+    publish_detector(host, level, pos, &dimension, emissions, can_emit);
     show_active(host, level, pos, worked);
+}
+
+/// The buffer's stack as the pure layer reads it (`Slot`'s saved shape), or
+/// `None` for an empty buffer slot.
+fn buffer_stack(host: &dyn Host, entity: &mod_api::ModBlockEntityView<'_>) -> Option<Stack> {
+    entity
+        .items
+        .get(BUFFER_SLOT)
+        .and_then(Option::as_ref)
+        .map(|stack| saved_stack(host, stack))
+}
+
+/// Show this cycle's detector emission: cache it for `block_signal`, mirror
+/// `can_emit` into the block state (what `is_signal_source` answers), and
+/// when the answer changed tell the neighbours to read it again — upstream's
+/// `handleRedstoneEmission`, which updates this block's neighbours and, for a
+/// strong face, the block beyond the one it powers.
+fn publish_detector(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    dimension: &str,
+    emissions: [Option<Emission>; FACE_COUNT],
+    can_emit: bool,
+) {
+    let key = (dimension.to_string(), pos);
+    let changed_faces: Vec<Face> = {
+        let mut cache = detector_out()
+            .lock()
+            .expect("the detector emission cache is never held across a panic");
+        let previous = cache.get(&key).copied().unwrap_or([None; FACE_COUNT]);
+        let changed: Vec<Face> = (0..FACE_COUNT)
+            .filter(|&face| previous[face] != emissions[face])
+            .collect();
+        if emissions.iter().all(Option::is_none) {
+            cache.remove(&key);
+        } else {
+            cache.insert(key, emissions);
+        }
+        changed
+    };
+    let want = if can_emit { "true" } else { "false" };
+    if level.block_property(&*host, pos, CAN_EMIT).as_deref() != Some(want) {
+        host.set_block_property_with(pos, CAN_EMIT, want, BlockUpdateFlags::CLIENTS.bits());
+    }
+    if changed_faces.is_empty() {
+        return;
+    }
+    let Some(state) = level.block_state(&*host, pos) else {
+        return;
+    };
+    let _ = level.update_neighbors(&mut *host, pos, state, NeighbourUpdate::Neighbours);
+    // A strong emission also powers the block past the one it touches, so
+    // that block re-reads its strong neighbour too.
+    for face in changed_faces {
+        if emissions[face].is_some_and(|out| out.strong) {
+            let beyond = step(pos, face);
+            if let Some(state) = level.block_state(&*host, beyond) {
+                let _ =
+                    level.update_neighbors(&mut *host, beyond, state, NeighbourUpdate::Neighbours);
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2241,6 +2428,19 @@ fn module_line(
         ModuleKind::Extruder1 => format!(" pickaxe={}", module.breaker().pickaxe),
         _ => String::new(),
     };
+    // A detector's level and strength are the module screen's two fields,
+    // which this port replaces with a command; the readout is their stand-in.
+    let detect = match module.kind {
+        ModuleKind::Detector => {
+            let settings = module.detector();
+            format!(
+                " detect={} {}",
+                settings.level,
+                if settings.strong { "strong" } else { "weak" }
+            )
+        }
+        _ => String::new(),
+    };
     // `CompiledModule.getItemsPerTick`: a module holding Stack Augments moves a
     // count of its own, so say how many — beside the slots that decided it. A
     // module without one moves the router's count, which the summary line names.
@@ -2270,7 +2470,7 @@ fn module_line(
         format!(" augments {}", list.join(","))
     };
     format!(
-        "module {index} at {},{},{}: {} dir={} target={target}{at}{range}{fling}{breaker}{items}{regulate}{augments} filter {mode} {list}",
+        "module {index} at {},{},{}: {} dir={} target={target}{at}{range}{fling}{breaker}{detect}{items}{regulate}{augments} filter {mode} {list}",
         pos[0],
         pos[1],
         pos[2],
@@ -2334,7 +2534,7 @@ pub(crate) fn declare_commands(commands: &mut Vec<Command>) {
 /// player-chosen coordinates — and `install`/`upgrade`/`augment` add to it with no
 /// item cost — so they are gamemaster tools (level 2), as `/data` is; `info` is a
 /// readout.
-pub(crate) fn usages() -> [(&'static str, u8); 13] {
+pub(crate) fn usages() -> [(&'static str, u8); 14] {
     [
         ("modularrouters info <pos:block_pos>", 0),
         (
@@ -2380,6 +2580,10 @@ pub(crate) fn usages() -> [(&'static str, u8); 13] {
         ),
         (
             "modularrouters match <pos:block_pos> <slot:integer> <mode:word>",
+            2,
+        ),
+        (
+            "modularrouters detector <pos:block_pos> <slot:integer> <level:integer> <mode:word>",
             2,
         ),
     ]
@@ -2554,6 +2758,18 @@ pub(crate) fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEv
                 return Flow::Cancel;
             };
             let line = set_match(host, level, pos, slot, mode);
+            say(host, &line);
+        }
+        ["detector"] => {
+            let (Some(slot), Some(signal), Some(mode)) = (
+                integer(invocation, "slot"),
+                integer(invocation, "level"),
+                word(invocation, "mode"),
+            ) else {
+                say(host, USAGE);
+                return Flow::Cancel;
+            };
+            let line = set_detector(host, level, pos, slot, signal, mode);
             say(host, &line);
         }
         _ => say(host, USAGE),
@@ -3100,6 +3316,59 @@ fn set_match(
     }
 }
 
+/// `/modularrouters detector <pos> <slot> <level> <weak|strong>`: the module
+/// screen's two fields. An out-of-range level reads as the default whole
+/// setting (`DetectorSettings.validate`), exactly as a component would.
+fn set_detector(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    slot: i32,
+    signal: i32,
+    mode: &str,
+) -> String {
+    let Ok(slot) = usize::try_from(slot) else {
+        return "Usage: /modularrouters detector <x> <y> <z> <slot> <level> <weak|strong>"
+            .to_string();
+    };
+    let strong = match mode {
+        "weak" => false,
+        "strong" => true,
+        other => {
+            return format!("Modular Router: detector mode must be weak or strong, not {other}");
+        }
+    };
+    let saved = Detector {
+        level: signal,
+        strong,
+    }
+    .validated();
+    let mut found = false;
+    let mut is_detector = false;
+    let applied = edit_module(host, level, pos, slot, |module| {
+        found = true;
+        if !matches!(module.kind, ModuleKind::Detector) {
+            return false;
+        }
+        is_detector = true;
+        module.set_detector(saved);
+        true
+    });
+    if applied {
+        format!(
+            "Modular Router: module {slot} emits {} {}",
+            saved.level,
+            if saved.strong { "strong" } else { "weak" }
+        )
+    } else if !found {
+        format!("Modular Router: no module in slot {slot}")
+    } else if is_detector {
+        format!("Modular Router: module {slot} already emits at those settings")
+    } else {
+        format!("Modular Router: slot {slot} is not a detector module")
+    }
+}
+
 /// An item argument without a namespace is a vanilla item, as the GUI's list is.
 fn namespaced(item: &str) -> String {
     if item.contains(':') {
@@ -3123,7 +3392,7 @@ mod tests {
     #[test]
     fn the_readout_is_open_and_every_mutation_is_operator_gated() {
         let usages = usages();
-        assert_eq!(usages.len(), 13);
+        assert_eq!(usages.len(), 14);
         for (usage, level) in usages {
             let expected = if usage.contains(" info ") { 0 } else { 2 };
             assert_eq!(level, expected, "{usage}");
@@ -4050,5 +4319,75 @@ mod tests {
             "module 0 at 281,100,0: modularrouters:extruder_module_1 dir=front target=north \
              range=16 pickaxe=minecraft:stone_pickaxe filter blacklist none"
         );
+    }
+
+    #[test]
+    fn a_detector_modules_line_names_its_signal() {
+        // The module screen's two fields (level and weak/strong) have no GUI here;
+        // the readout is their stand-in, so a player can see what the router emits.
+        use crate::runtime::Detector;
+        let detector = Module::new(ModuleKind::Detector, Relative::Front, Filter::any());
+        let lines = describe([321, 100, 0], Facing::North, false, &[detector], None, 0, 0);
+        assert_eq!(
+            lines[1],
+            "module 0 at 321,100,0: modularrouters:detector_module dir=front target=north \
+             detect=15 weak filter blacklist none"
+        );
+        let configured = Module::new(ModuleKind::Detector, Relative::Front, Filter::any())
+            .with_detector(Detector {
+                level: 7,
+                strong: true,
+            });
+        let lines = describe(
+            [333, 100, 0],
+            Facing::North,
+            false,
+            &[configured],
+            None,
+            0,
+            0,
+        );
+        assert_eq!(
+            lines[1],
+            "module 0 at 333,100,0: modularrouters:detector_module dir=front target=north \
+             detect=7 strong filter blacklist none"
+        );
+    }
+
+    #[test]
+    fn a_detector_modules_settings_survive_the_save_round_trip() {
+        use crate::runtime::Detector;
+        let mut nbt = Compound::new();
+        let module = Module::new(ModuleKind::Detector, Relative::Front, Filter::any())
+            .with_detector(Detector {
+                level: 7,
+                strong: true,
+            });
+        write_modules(&mut nbt, std::slice::from_ref(&module));
+        let read = read_modules(&nbt);
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].kind, ModuleKind::Detector);
+        assert_eq!(
+            read[0].detector(),
+            Detector {
+                level: 7,
+                strong: true
+            }
+        );
+        // An out-of-range saved level reads as the default, strength included
+        // (`DetectorSettings.validate`).
+        let mut entry = Compound::new();
+        entry.insert(
+            crate::support::MODULE_ITEM.into(),
+            Tag::String(ModuleKind::DETECTOR.into()),
+        );
+        let mut settings = Compound::new();
+        settings.insert(DETECTOR_LEVEL.into(), Tag::Int(99));
+        settings.insert(DETECTOR_STRONG.into(), Tag::Byte(1));
+        entry.insert(MODULE_DETECTOR.into(), Tag::Compound(settings));
+        let mut nbt = Compound::new();
+        nbt.insert(KEY_MODULES.into(), Tag::List(vec![Tag::Compound(entry)]));
+        let read = read_modules(&nbt);
+        assert_eq!(read[0].detector(), Detector::DEFAULT);
     }
 }
