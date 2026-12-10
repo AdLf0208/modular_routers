@@ -1,14 +1,14 @@
-# Package receipt — modularrouters 0.2.17
+# Package receipt — modularrouters 0.2.18
 
 | field | value |
 |---|---|
-| version | `0.2.17` |
+| version | `0.2.18` |
 | file | `modularrouters.hmod` |
-| bytes | 172,418 |
-| sha256 | `8e4f86067d6fd3d7e74492e7d066d4bec2ff58eece5b077772aee09b99e147ea` |
+| bytes | 172,447 |
+| sha256 | `6a6593aa51887c848d461fd52e6b2762de4dad9e6b6fbf6573eec877408fd425` |
 | source | this tag — the tree here is the source that produced the archive |
 | game | 26.3 |
-| horizon | `0a875da91dbb0fdcb7ba8c42c11341aa229af51a` |
+| horizon | `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` |
 | horizon-mixins | `e59da9094f0c2fdda6c627fe9eff22dec6a906f0` |
 
 ## Verification of these exact bytes

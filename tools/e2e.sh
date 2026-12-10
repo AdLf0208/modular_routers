@@ -198,7 +198,7 @@ PORT=$CLONE/ports/modularrouters
 # ports/tools/launcher-game.sh): `/tmp` here is a 7.5 GB tmpfs that has been full,
 # and a world save written there fails for the wrong reason.
 TMP=${E2E_TMP:-/tmp/opencode}
-CTL=${CTL:-$CLONE/ports/_shared/bin/horizon-1d63e0a5/horizon-ctl}
+CTL=${CTL:-$CLONE/ports/_shared/bin/horizon-11cd443/horizon-ctl}
 GAME=${GAME:-}
 CONTROL_GAME=${CONTROL_GAME:-}
 HMOD=${HMOD:-$PORT/modularrouters.hmod}

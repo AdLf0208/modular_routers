@@ -1,6 +1,6 @@
 id = "modularrouters"
 name = "Modular Routers"
-version = "0.2.17"
+version = "0.2.18"
 description = """A port of Modular Routers for Horizon: a router block entity with nine module slots, five upgrade
 slots and a one-slot buffer that runs its installed modules every 20 ticks — a Puller Mk1 takes an item
 from the container beside it into the buffer, a Puller Mk2 takes from the container you select up to
@@ -33,5 +33,5 @@ capabilities = ["registries"]
 
 [native]
 game = "26.3"
-horizon = "0a875da91dbb0fdcb7ba8c42c11341aa229af51a"
+horizon = "11cd4438f756aa5ed1fb90802dfde0cf7a9e38be"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"

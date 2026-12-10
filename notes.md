@@ -3,10 +3,10 @@
 Class **content**, tier **machines**, core, priority P0.
 Ported from **Modular Routers** `modularrouters` 13.2.7+mc1.21.1
 (<https://github.com/desht/ModularRouters>, **MIT**, rank 0), Minecraft Java
-1.21.1 NeoForge. Status: `ported-partial` — seventeen slices, gaps recorded below.
+1.21.1 NeoForge. Status: `ported-partial` — eighteen slices, gaps recorded below.
 
 **Format since 2026-11-18: the Horizon SDK package** (`horizon-mod.toml` with `api = "0.2"`, one
-`src/lib.rs` `impl Hooks`, content at the package root), version **0.2.17** — 0.2.0 was the SDK
+`src/lib.rs` `impl Hooks`, content at the package root), version **0.2.18** — 0.2.0 was the SDK
 migration that superseded the closed `.hnmod` submission **PR #870**, 0.2.1 the review fixes, 0.2.2
 the recipe/loot repair of 2026-11-21, 0.2.3 the registered-module path of 2026-11-21, 0.2.4 the
 Speed/Stack upgrade items with the router's five upgrade slots, 0.2.5 the ranged Puller Mk2
@@ -15,10 +15,13 @@ Speed/Stack upgrade items with the router's five upgrade slots, 0.2.5 the ranged
 Module, 0.2.10 the targeted Sender Mk2, 0.2.11 the Regulator Augment's **sender** half,
 0.2.12 the Dropper Module, 0.2.13 the Vacuum Module and 0.2.14 the Flinger Module with the
 vacuum's review fix (all on 2026-11-23), 0.2.15 the Placer Module (2026-11-23) and
-0.2.16 the Breaker Module and 0.2.17 the Extruder Module Mk1 (both 2026-11-24). Pin: SDK
-nightly `0a875da91dbbfdcb7ba8c42c11341aa229af51a` (2026-11-20), horizon-mixins
-`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, game 26.3 (0.2.0/0.2.1 were built at `0b14f8a`; the
-package reports `0b14f8a  fits`). The retired 0.1.0 tree — the
+0.2.16 the Breaker Module and 0.2.17 the Extruder Module Mk1 (both 2026-11-24), 0.2.18 the
+re-cut at pin `11cd443` with `sender_module_3` re-measured and still
+`blocked(cross-level-capability)` (2026-12-10, slice 18 below). Pin: SDK
+nightly `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, horizon-mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, game 26.3 (0.2.17 and earlier named
+`0a875da91dbbfdcb7ba8c42c11341aa229af51a`, retired: its assets answer 404; the package
+reports `11cd443  made for`). The retired 0.1.0 tree — the
 `horizon-mixin.toml` plan, the 10 hook helpers, `support.rs`, `runtime.rs`, the content `hmod`, the
 `.hnmod` and the old tools — is kept as evidence under
 [`../_shared/evidence/modularrouters/retired-hnmod-0.1.0/`](../_shared/evidence/modularrouters/retired-hnmod-0.1.0/);
@@ -38,6 +41,7 @@ A `machines`-tier content mod: block entity + item container + one server tick,
 plus a module item that carries settings. **In 0.2.0 one flat `.hmod` carries both halves**: the
 code in `src/` (`impl Hooks` + `src/support.rs`) and the block, items, models, textures, recipes,
 loot, tags and lang in `assets/` and `data/` at the package root. The 0.1.0 workaround — the content
+
 `.hmod` embedded at `mixins/modularrouters/data/modularrouters-content.hmod` and appended to the dev
 list from a `content_root` injection (the AE2 pattern) — is gone with the container.
 
@@ -2892,6 +2896,11 @@ binary does not list the port's own tests.
    Overworld container — `{loaded: 1b, in_place: 0b, capability: 0b, merge: "stale"}` — so the
    module's own point (a target in another dimension) cannot be built at this pin. Re-check the
    sentence "does `LevelRef::capability` answer for a level that is not in place?" at every new pin.
+   **Re-checked at `11cd443` (slice 18, 2026-12-10): still no.** `LevelRef::capability`
+   (`capability.rs:191-193` in the 11cd443 SDK) still returns `None` when
+   `!self.in_place(host)`, `surface.json` has 0 `cross_level`/`crosslevel` hits — so
+   `sender_module_3` stays `blocked(cross-level-capability)` /
+   `blocked(LevelRef::capability,in_place)` and no transfer surface was invented.
    **`puller_module_2` ships** (slice 5, E2E M): a selected container within 12
    blocks, 24 with the Range Augments that ship (slice 6, E2E N).
    **`sender_module_2` ships** (slice 10, E2E R): a selected container within 24
@@ -3299,17 +3308,88 @@ Skills: superpowers/using-superpowers, brainstorming, writing-plans, test-driven
 Package 0.2.17: **172,418 B**, SHA-256 `8e4f86067d6fd3d7e74492e7d066d4bec2ff58eece5b077772aee09b99e147ea`,
 141 entries, no `Cargo.lock`.
 
+## Slice 18 (2026-12-10) — re-cut at pin `11cd443`; `sender_module_3` re-measured, still blocked (0.2.18)
+
+Slice chosen from this file's own `## Next slice` — *"the recommended next slice is a re-check of
+`sender_module_3`'s cross-level capability at the next pin before either"* (`detector_module` needs
+gap 6 opened first). Tier fit: **machines**, the ledger row — the re-check is of the router tick's
+target-reach rule; no new machine, renderer or (since the gate stays shut) module.
+
+**The gate, measured first at `11cd443`** (`../_shared/evidence/modularrouters/repin-11cd443/gate-sender3-crosslevel.log`):
+
+```
+pub fn capability<T: ?Sized + 'static>(...) -> Option<Capability<T>> {
+    if !self.in_place(host) {
+        return None;
+    }
+```
+(`ports/_shared/sdk/11cd443/crates/horizon-mod-vocab/src/item/capability.rs:184-195`; the cache
+doc at `capability_cache.rs:12` repeats "a parked level lends nothing".) `surface.json` counts:
+`cross_level` 0, `crosslevel` 0, `can_emit` 0, `set_signal` 0, `emit_signal` 0. So the one-sentence
+re-check question — *does `LevelRef::capability` answer for a level that is not in place?* — is
+still **no** at `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`. `sender_module_3` stays
+`blocked(cross-level-capability)` / `blocked(LevelRef::capability,in_place)`; no cross-level
+transfer surface was invented and the Mk3 item was not shipped.
+
+**The slice is therefore the re-cut**: `repin-port.sh modularrouters --bump patch`
+(0.2.17 → **0.2.18**, `[native] horizon` `0a875da…` → `11cd443…`, SDK cache re-staged; dry-run log
+kept), `Cargo.toml` version matched by hand, and the existing families re-proven in game on the
+delivered bytes. No Rust behaviour changed: `src/runtime.rs` is byte-identical (the package gate
+checks it), so there is no new unit test — the fail-capable test for this evidence slice is the
+counterfactual e2e leg below, and the red/green pair is `SELFTEST=1` vs the default leg.
+
+### Ladder (every compile step in a `build-slot.sh` lease, `BUILD_LOCAL=1`, `CARGO_INCREMENTAL=0`; logs in `../_shared/evidence/modularrouters/repin-11cd443/`)
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| gate | SDK grep for `in_place`/`capability`/`cross_level`/`can_emit` at `11cd443` | still gated; verdict `blocked(cross-level-capability)` | `gate-sender3-crosslevel.log` |
+| repin | `ports/tools/repin-port.sh modularrouters --bump patch` (dry-run, then apply) | 0.2.17 → 0.2.18, pin → `11cd443…`, exit 0 | `repin-dry-run.log`, `repin-apply.log` |
+| tests | `cargo test --offline` | **97 passed**, 0 failed | `sdk-test.log` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings | `sdk-clippy.log` |
+| format | `cargo fmt --check` | exit 0, empty diff | `sdk-fmt.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` (twice) | second build `cmp`-identical, **172,447 B** | `sdk-build.log` |
+| registry check | `cargo horizon-mod check modularrouters.hmod` (`HORIZON_SDK_BASE=…/sdk/11cd443/channel`) | `modularrouters 0.2.18 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, exit 0 | `sdk-check-fits.log` |
+| fits the pin | `… fits modularrouters.hmod --build 11cd443` | `11cd443  made for`, exit 0; **141 entries**, no `Cargo.lock` | `sdk-check-fits.log`, `sdk-entries.txt` |
+| manifest bump | `launcher-game.sh build modularrouters` (in a slot) | `Compiling modularrouters (1 of 1)`; `native build … on 11cd443: modularrouters 0.2.18` | `launcher-build.log` |
+| the gate | `python3 ports/tools/verify-sdk-package.py modularrouters` | **1/1** (97 tests, package = tree, no lock, skills gate PASS) | this session |
+| the leg | `tools/e2e.sh` (full, phases A–Y, J1–J4, K, L) | **PASS** + `EXIT:0`; control game knows neither block nor item | `e2e-default.log` (= `modularrouters-e2e/e2e-launcher-0.2.18.log`) |
+| the counterfactual | `SELFTEST=1 tools/e2e.sh` | `FAIL: SELFTEST: the target chest holds stone, so the check is alive` + `EXIT:1` | `e2e-selftest.log` (= `modularrouters-e2e/e2e-selftest-0.2.18.log`) |
+| the logs | `check-e2e-logs.py modularrouters --strict` and `… modularrouters-e2e --strict` | exit 0 (6/6 and 78/78) | this session |
+
+Coverage at this pin: every family shipped in 0.2.17 (Puller Mk1/Mk2, Sender Mk1/Mk2, Regulator/
+Range/Stack augments, Void, Dropper, Vacuum, Flinger, Placer, Breaker, Extruder Mk1, Speed/Stack
+upgrades, the 24 recipes, loot) is **tested** again by the full leg above at `11cd443`;
+`sender_module_3` is `blocked(cross-level-capability)` (symbol `LevelRef::capability` gated by
+`LevelRef::in_place`); `detector_module` stays unported behind gap 6.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Package 0.2.18: **172,447 B**, SHA-256 `6a6593aa51887c848d461fd52e6b2762de4dad9e6b6fbf6573eec877408fd425`,
+141 entries, no `Cargo.lock`.
+
 ## Next slice
 
-Gap 1's entry after the Extruder Mk1: `extruder_module_2` (the Mk1 arm with a
-template buffer of ghost blocks instead of the router's buffer — a different
-family, a menu and a component, outside this slice) or `detector_module` (the
-redstone-emitting counter, which needs gap 6's redstone output). The next
-faithful, tier-fitting entry is gap 1's `detector_module`, whose assertion would
-place a detector facing a chest and read its emitted signal after a bounded
-window — but gap 6 (redstone modes / `can_emit`) must be opened first, so the
-recommended next slice is a re-check of `sender_module_3`'s cross-level
-capability at the next pin before either.
+Gap 1's `detector_module` (the redstone-emitting counter), from the gap list:
+*"**Modules**: … `detector_module` …"* and gap 6 — *"**Redstone behaviour**
+(`ALWAYS`/`HIGH`/`LOW`/`PULSE`, the `can_emit` state and Detector emission)"*. That
+re-check of `sender_module_3` asked for here last slice is **done** (slice 18 above:
+still `blocked(cross-level-capability)` at `11cd443`), so the detector is the next
+faithful, tier-fitting entry: **machines** (the module's saved entry, the router's
+tick, one carried item, and a signal read/write on the target block). Measure first
+whether gap 6 has opened at the pin: at `11cd443`, `surface.json` has 0 hits for
+`can_emit`/`set_signal`/`emit_signal`, but `LevelRef::signal` (read) exists and the
+Extruder Mk1 already reads neighbour power that way — so check whether a blockstate
+signal/power property on the router's own template block is the emission route the
+pin honours, and stop `blocked(can_emit)` with that grep if it is not. In-game
+assertion that would prove it: install a detector `dir=front` (north) with a chest
+at `(x,100,-1)` holding a known count, wait a bounded window (≥5 operations), then
+read the emitted strength two ways — `ctl block` on the detector (its declared
+signal/power state) and a redstone lamp on the detector's output face (lit iff
+strength > 0) — asserting the exact strength the jar's rule gives for that count,
+with an empty chest (strength 0, lamp dark) as the differential and
+`SELFTEST=detector` inverting the lit assertion to `FAIL`/`EXIT:1`.
+`extruder_module_2` (a template buffer of ghost blocks, a menu and a component)
+stays the slice after that.
 
 ### Historical (superseded) next-slice text
 
