@@ -28,17 +28,18 @@ use mod_api::{
 };
 
 use crate::runtime::{
-    AUGMENT_SLOTS, Augment, AugmentKind, Augments, BUFFER_SLOTS, Break, DEFAULT_PICKAXE, Detector,
-    Dropped, EXTRUDER1_BASE_RANGE, EXTRUDER2_BASE_RANGE, EXTRUDER2_TEMPLATE_SLOTS, Emission,
-    FACE_COUNT, FACE_NAMES, Face, Facing, Filter, Flinger, MAX_FILTER_ITEMS, MODULE_SLOTS,
-    MatchType, Module, ModuleKind, Pos, Relative, Slot, Stack, Target, TemplateSlot, UPGRADE_SLOTS,
-    Upgrade, UpgradeKind, Upgrades, VacuumOp, break_allowed, break_decision, buffer_after_pull,
-    buffer_after_send, detector_emissions, drop_point, emission_signal, extruder_break_offset,
-    extruder_place_offset, extruder_should_extend, extruder2_template, face_of_normal,
-    facing_for_placement, facing_of_state, fling_velocity, in_range, is_operation_tick,
-    items_per_operation, parse_pos, phase_of, pick_drop, pick_place, pick_pull, pick_send,
-    pick_void, scan_positions, send_quota, side_towards, step, tick_rate, tool_tier, vacuum_box,
-    vacuum_centre,
+    AUGMENT_SLOTS, Augment, AugmentKind, Augments, BUFFER_SLOTS, Break, DEFAULT_PICKAXE,
+    DISTRIBUTOR_MAX_TARGETS, Detector, DistributionStrategy, Distributor, Dropped,
+    EXTRUDER1_BASE_RANGE, EXTRUDER2_BASE_RANGE, EXTRUDER2_TEMPLATE_SLOTS, Emission, FACE_COUNT,
+    FACE_NAMES, Face, Facing, Filter, Flinger, MAX_FILTER_ITEMS, MODULE_SLOTS, MatchType, Module,
+    ModuleKind, Pos, Relative, Slot, Stack, Target, TemplateSlot, UPGRADE_SLOTS, Upgrade,
+    UpgradeKind, Upgrades, VacuumOp, break_allowed, break_decision, buffer_after_pull,
+    buffer_after_send, detector_emissions, distributor_choice, drop_point, emission_signal,
+    extruder_break_offset, extruder_place_offset, extruder_should_extend, extruder2_template,
+    face_of_normal, facing_for_placement, facing_of_state, fling_velocity, in_range,
+    is_operation_tick, items_per_operation, parse_pos, phase_of, pick_drop, pick_place, pick_pull,
+    pick_send, pick_void, scan_positions, send_quota, side_towards, step, tick_rate, tool_tier,
+    vacuum_box, vacuum_centre,
 };
 
 /// The router block (and its item).
@@ -74,6 +75,22 @@ const MODULE_REGULATE: &str = "Regulate";
 /// it on the module item (`ModDataComponents.MODULE_TARGET_LIST`); this port keeps
 /// the module's settings in the router's save, so the target travels with them.
 const MODULE_TARGET: &str = "Target";
+/// A distributor's selected blocks inside its `Modules` entry: upstream keeps
+/// the list on the module item (`MODULE_TARGET_LIST`, up to eight targets);
+/// this port keeps a module's settings in the router's save, so the list rides
+/// beside the single `Target` an Mk2 carries, in the same entry shape.
+const MODULE_TARGETS: &str = "Targets";
+/// A distributor's two settings inside its `Modules` entry: upstream keeps
+/// them in the `DISTRIBUTOR_SETTINGS` component; this port keeps them beside
+/// `dir` and `filter` as `{strategy, pulling}`.
+const MODULE_DISTRIBUTOR: &str = "Distributor";
+const DIST_STRATEGY: &str = "strategy";
+const DIST_PULLING: &str = "pulling";
+/// The round-robin cursor inside the module's entry
+/// (`CompiledDistributorModule.nextTarget`): upstream holds it in the compiled
+/// module, reset whenever the router recompiles; this port saves it, so the
+/// scan resumes where the last operation left it.
+const MODULE_DIST_NEXT: &str = "DistNext";
 const TARGET_X: &str = "x";
 const TARGET_Y: &str = "y";
 const TARGET_Z: &str = "z";
@@ -84,6 +101,10 @@ const TARGET_DIMENSION: &str = "dim";
 /// `component_types`, because a patch naming a type the game does not know is not
 /// a value the item can hold.
 const TARGET_COMPONENT: &str = "modularrouters:target";
+/// The item component a distributor carries its selected blocks in between
+/// sneak-clicks and an install (`ModDataComponents.MODULE_TARGET_LIST`
+/// upstream): a list of the same `{x, y, z, face, dim}` entries.
+const TARGET_LIST_COMPONENT: &str = "modularrouters:targets";
 /// A flinger's flight settings inside its `Modules` entry: upstream keeps
 /// `FlingerSettings` in the module item's `FLINGER_SETTINGS` component; this port
 /// keeps a module's settings in the router's save, so they ride beside `dir` and
@@ -127,6 +148,11 @@ const CAMO_NAME: &str = "Name";
 /// `Hooks::component_types` to register.
 pub(crate) fn target_component() -> &'static str {
     TARGET_COMPONENT
+}
+/// The component id a distributor carries its target list in, for
+/// `Hooks::component_types` to register (see [`TARGET_LIST_COMPONENT`]).
+pub(crate) fn target_list_component() -> &'static str {
+    TARGET_LIST_COMPONENT
 }
 /// One upgrade slot's fields inside `Upgrades`.
 const UPGRADE_ITEM: &str = "item";
@@ -515,6 +541,51 @@ fn write_target(entry: &mut Compound, target: &Target) {
     entry.insert(MODULE_TARGET.into(), Tag::Compound(target_entry(target)));
 }
 
+/// A distributor's selected blocks as its save holds them (`Targets`): a list
+/// of the single target's entry shape. Entries with no position are skipped;
+/// the list is cut to the distributor's eight by [`Module::with_targets`].
+fn read_targets(entry: &Compound) -> Vec<Target> {
+    let Some(Tag::List(entries)) = entry.get(&MODULE_TARGETS.into()) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|held| match held {
+            Tag::Compound(target) => target_from(target),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A distributor's settings (`Distributor`), defaulting exactly as
+/// `DistributorSettings.DEFAULT` does when a save has neither field: round
+/// robin, pushing. An unknown strategy word reads as the default strategy.
+fn read_distributor(entry: &Compound) -> Distributor {
+    let Some(Tag::Compound(settings)) = entry.get(&MODULE_DISTRIBUTOR.into()) else {
+        return Distributor::DEFAULT;
+    };
+    Distributor::new(
+        string(settings, DIST_STRATEGY)
+            .and_then(|name| DistributionStrategy::from_name(&name))
+            .unwrap_or(DistributionStrategy::DEFAULT),
+        matches!(settings.get(&DIST_PULLING.into()), Some(Tag::Byte(1))),
+    )
+}
+
+/// Write a distributor's settings into the module's saved entry.
+fn write_distributor(entry: &mut Compound, distributor: Distributor) {
+    let mut settings = Compound::new();
+    settings.insert(
+        DIST_STRATEGY.into(),
+        Tag::String(distributor.strategy.name().into()),
+    );
+    settings.insert(
+        DIST_PULLING.into(),
+        Tag::Byte(i8::from(distributor.pulling)),
+    );
+    entry.insert(MODULE_DISTRIBUTOR.into(), Tag::Compound(settings));
+}
+
 /// The target a module item carries between the player's hand and an install
 /// (`ModDataComponents.MODULE_TARGET_LIST`), read from its component patch.
 fn item_target(stack: &ItemStack) -> Option<Target> {
@@ -533,6 +604,45 @@ fn with_item_target(stack: &ItemStack, target: &Target) -> Option<ItemStack> {
         .map(|components| components.as_nbt().clone())
         .unwrap_or_default();
     patch.insert(TARGET_COMPONENT.into(), Tag::Compound(target_entry(target)));
+    let mut written = stack.clone();
+    written.set_components(patch).ok()?;
+    Some(written)
+}
+
+/// The target list a distributor item carries between sneak-clicks and an
+/// install (`ModDataComponents.MODULE_TARGET_LIST`), read from its component
+/// patch.
+fn item_targets(stack: &ItemStack) -> Vec<Target> {
+    let Some(patch) = stack
+        .components()
+        .map(|components| components.as_nbt().clone())
+    else {
+        return Vec::new();
+    };
+    let Some(Tag::List(entries)) = patch.get(&TARGET_LIST_COMPONENT.into()) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|held| match held {
+            Tag::Compound(target) => target_from(target),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The same stack with `targets` written into its component patch as the
+/// distributor's list; `None` when the patch is refused.
+fn with_item_targets(stack: &ItemStack, targets: &[Target]) -> Option<ItemStack> {
+    let mut patch = stack
+        .components()
+        .map(|components| components.as_nbt().clone())
+        .unwrap_or_default();
+    let entries: Vec<Tag> = targets
+        .iter()
+        .map(|target| Tag::Compound(target_entry(target)))
+        .collect();
+    patch.insert(TARGET_LIST_COMPONENT.into(), Tag::List(entries));
     let mut written = stack.clone();
     written.set_components(patch).ok()?;
     Some(written)
@@ -569,12 +679,17 @@ fn read_modules(nbt: &Compound) -> Vec<Module> {
                     .collect(),
                 _ => Vec::new(),
             };
-            let module = Module::new(kind, direction, Filter::new(whitelist, items))
+            let mut module = Module::new(kind, direction, Filter::new(whitelist, items))
                 .with_regulation(count(entry, MODULE_REGULATE))
                 .with_flinger(read_flinger(entry))
                 .with_breaker(read_breaker(entry))
                 .with_detector(read_detector(entry))
-                .with_template(read_template(entry));
+                .with_template(read_template(entry))
+                .with_targets(read_targets(entry))
+                .with_distributor(read_distributor(entry));
+            module.set_dist_next(
+                usize::try_from(count(entry, MODULE_DIST_NEXT)).unwrap_or(usize::MAX),
+            );
             let module = match read_target(entry) {
                 Some(target) => module.with_target(target),
                 None => module,
@@ -629,6 +744,23 @@ fn write_modules(nbt: &mut Compound, modules: &[Module]) {
             }
             if let Some(target) = &module.target {
                 write_target(&mut entry, target);
+            }
+            if matches!(module.kind, ModuleKind::Distributor) {
+                if !module.targets().is_empty() {
+                    let targets: Vec<Tag> = module
+                        .targets()
+                        .iter()
+                        .map(|target| Tag::Compound(target_entry(target)))
+                        .collect();
+                    entry.insert(MODULE_TARGETS.into(), Tag::List(targets));
+                }
+                write_distributor(&mut entry, module.distributor());
+                if module.dist_next() != 0 {
+                    entry.insert(
+                        MODULE_DIST_NEXT.into(),
+                        Tag::Int(i32::try_from(module.dist_next()).unwrap_or(i32::MAX)),
+                    );
+                }
             }
             if !module.augments().is_empty() {
                 write_augments(&mut entry, module.augments());
@@ -1069,6 +1201,142 @@ fn send_target(
         return false;
     }
     send_to(host, level, target.pos, target.face, module, entity, items)
+}
+
+/// One Distributor Module operation (`CompiledDistributorModule.execute`): pick
+/// this operation's target out of the selected list by the saved strategy, then
+/// push into it (or pull from it, `TO_ROUTER`) exactly as a Sender/Puller Mk2
+/// would. Returns whether work happened and, when a target was chosen, the
+/// round-robin cursor to save — upstream advances its cursor inside the choice,
+/// before the move is attempted, so a refused insert still moves it.
+///
+/// `CompiledModule.isTargetValid` keeps only same-world targets inside the
+/// module's reach, and `setupTargets` sorts what is left nearest-first; the
+/// strategy scan (and its indices) is over that filtered, sorted list. Whether
+/// a target accepts is upstream's probe: a simulate-insert of this operation's
+/// peeked stack (`okToInsert`), or a pullable matching slot (`okToExtract`,
+/// which is `pick_pull` over the offered slots here).
+#[allow(clippy::too_many_arguments)]
+fn distributor_operation(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    module: &Module,
+    entity: &mut mod_api::ModBlockEntityView<'_>,
+    items: u32,
+    dimension: &str,
+    game_time: u64,
+) -> (bool, Option<usize>) {
+    let Some(range) = module.current_range() else {
+        return (false, None);
+    };
+    let mut valid: Vec<(i64, &Target)> = module
+        .targets()
+        .iter()
+        .filter(|target| target.same_world(dimension) && in_range(pos, target.pos, range))
+        .map(|target| {
+            let dist: i64 = [0, 1, 2]
+                .iter()
+                .map(|&axis| {
+                    let delta = i64::from(target.pos[axis]) - i64::from(pos[axis]);
+                    delta * delta
+                })
+                .sum();
+            (dist, target)
+        })
+        .collect();
+    valid.sort_by_key(|(dist, _)| *dist);
+    if valid.is_empty() {
+        return (false, None);
+    }
+    let settings = module.distributor();
+    let buffer = buffer_stack(&*host, entity);
+    let accepting: Vec<bool> = valid
+        .iter()
+        .map(|(_, target)| {
+            if settings.pulling {
+                let Some(container) =
+                    handler_facing(host, level, target.pos, Some(Direction::ALL[target.face]))
+                else {
+                    return false;
+                };
+                let offered = read_offered(host, &container);
+                let max_for = |item: &str| offered.keys.get(item).map_or(64, |(_, max)| *max);
+                pick_pull(
+                    &offered.slots,
+                    &module.filter,
+                    buffer.as_ref(),
+                    max_for,
+                    items,
+                    module.regulation_amount(),
+                )
+                .is_some()
+            } else {
+                let (Some(held), Some((_, wanted))) = (
+                    entity.items.get(BUFFER_SLOT).and_then(Option::as_ref),
+                    pick_send(buffer.as_ref(), &module.filter, items),
+                ) else {
+                    return false;
+                };
+                let Some(container) = handler(host, level, target.pos, target.face) else {
+                    return false;
+                };
+                let resource = ItemResource::of(held);
+                (0..container.size(host))
+                    .map(|slot| container.capacity(host, slot, &resource))
+                    .sum::<u32>()
+                    >= wanted
+            }
+        })
+        .collect();
+    // RANDOM's index: upstream draws from the level's random inside the choice;
+    // that source is not handed to a block-entity tick at this pin
+    // (`LevelRandomHost` serves other hooks), so the index is mixed from the
+    // operation tick and the router's position — uniform over the list across
+    // operations, which is all the strategy promises.
+    let mixed = game_time
+        ^ (i64::from(pos[0]) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (i64::from(pos[1]) as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+        ^ (i64::from(pos[2]) as u64).wrapping_mul(0x1656_67B1_9E37_79F9);
+    let random_index = usize::try_from(mixed % 1_000_003).unwrap_or(0);
+    let Some((pick, next)) = distributor_choice(
+        settings.strategy,
+        &accepting,
+        module.dist_next(),
+        random_index,
+    ) else {
+        return (false, None);
+    };
+    let target = valid[pick].1;
+    let ran = if settings.pulling {
+        pull(
+            host,
+            level,
+            target.pos,
+            Direction::ALL[target.face],
+            module,
+            entity,
+            items,
+        )
+    } else {
+        send_to(host, level, target.pos, target.face, module, entity, items)
+    };
+    (ran, Some(next))
+}
+
+/// Save a distributor's round-robin cursor into its `Modules` entry (the tick's
+/// write-back, beside the extruder distances it already writes).
+fn set_dist_next_in_save(nbt: &mut Compound, slot: usize, next: usize) {
+    let Some(Tag::List(entries)) = nbt.get_mut(&KEY_MODULES.into()) else {
+        return;
+    };
+    let Some(Tag::Compound(entry)) = entries.get_mut(slot) else {
+        return;
+    };
+    entry.insert(
+        MODULE_DIST_NEXT.into(),
+        Tag::Int(i32::try_from(next).unwrap_or(i32::MAX)),
+    );
 }
 
 /// One void operation: destroy the buffered items the filter accepts, leaving the
@@ -1804,7 +2072,9 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
     // buffer as it stands at its own slot).
     let mut emissions = [None; FACE_COUNT];
     let mut can_emit = false;
-    for module in &modules {
+    // Distributor round-robin cursors chosen this cycle, saved after the loop.
+    let mut dist_updates: Vec<(usize, usize)> = Vec::new();
+    for (slot_index, module) in modules.iter().enumerate() {
         // A module's Stack Augments override the router's count
         // (`CompiledModule.getItemsPerTick`); without one the router's is used.
         let items = module.items_per_operation(router_items);
@@ -1831,6 +2101,25 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
                 items,
                 &dimension,
             ),
+            // A distributor is a targeted sender/puller over its selected
+            // list (`isDirectional` false like the Mk2s): the strategy picks
+            // one target, and the cursor it chose is saved for the next cycle.
+            ModuleKind::Distributor => {
+                let (ran, next) = distributor_operation(
+                    host,
+                    level,
+                    pos,
+                    module,
+                    &mut event.entity,
+                    items,
+                    &dimension,
+                    game_time,
+                );
+                if let Some(next) = next {
+                    dist_updates.push((slot_index, next));
+                }
+                ran
+            }
             // A void module acts on the router's own buffer wherever it is told to
             // point (`isDirectional` is false upstream), so the direction is not
             // resolved and no neighbour is read.
@@ -1967,6 +2256,10 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
     // write them back whatever happened this tick, so an extended bridge survives
     // a relaunch and a withdrawn one leaves no stale distance behind.
     write_extension(&mut event.entity.nbt, &extension);
+    // The distributors' round-robin cursors ride in their saved entries.
+    for (slot, next) in dist_updates {
+        set_dist_next_in_save(&mut event.entity.nbt, slot, next);
+    }
     publish_detector(host, level, pos, &dimension, emissions, can_emit);
     show_active(host, level, pos, worked);
 }
@@ -2080,7 +2373,31 @@ pub(crate) fn right_click(host: HostSide<'_>, event: &mut RightClickBlockEvent<'
         && sneaking
         && let Some(target) = select_target(host, level, click.pos, click.hit.face)
     {
-        let Some(written) = with_item_target(held, &target) else {
+        // A distributor toggles the block in its list (sneak-click again to
+        // remove it, up to eight); an Mk2 simply selects its one target.
+        let written = if matches!(ModuleKind::of(&item), ModuleKind::Distributor) {
+            let mut list = item_targets(held);
+            if list.contains(&target) {
+                list.retain(|held_target| held_target != &target);
+            } else if list.len() < DISTRIBUTOR_MAX_TARGETS {
+                list.push(target.clone());
+            } else {
+                if let Some(player) = host.player(click.player) {
+                    tell(
+                        host,
+                        player,
+                        &format!(
+                            "Modular Router: the distributor already targets {DISTRIBUTOR_MAX_TARGETS} inventories"
+                        ),
+                    );
+                }
+                return Flow::Cancel;
+            }
+            with_item_targets(held, &list)
+        } else {
+            with_item_target(held, &target)
+        };
+        let Some(written) = written else {
             return Flow::Continue;
         };
         let Some(player) = host.player(click.player) else {
@@ -2095,15 +2412,23 @@ pub(crate) fn right_click(host: HostSide<'_>, event: &mut RightClickBlockEvent<'
         {
             return Flow::Continue;
         }
-        tell(
-            host,
-            player,
-            &format!(
-                "Modular Router: target set: block at {} in {}",
-                target.at_text(),
-                target.dimension
-            ),
-        );
+        if matches!(ModuleKind::of(&item), ModuleKind::Distributor) {
+            tell(
+                host,
+                player,
+                "Modular Router: distributor targets updated (sneak-click a selected inventory again to remove it)",
+            );
+        } else {
+            tell(
+                host,
+                player,
+                &format!(
+                    "Modular Router: target set: block at {} in {}",
+                    target.at_text(),
+                    target.dimension
+                ),
+            );
+        }
         // The click is the module's, not the chest's: upstream's adapter answers
         // SUCCESS, so the container does not open.
         return Flow::Cancel;
@@ -2300,6 +2625,7 @@ fn install_from_hand(
     // install moves it into the router's saved entry, which is the port's
     // stand-in for the ItemStack upstream keeps in the module slot.
     let selected = item_target(stack);
+    let selected_list = item_targets(stack);
     let installed = edit_router(host, level, pos, |nbt| {
         let mut modules = read_modules(nbt);
         if modules.len() >= MODULE_SLOTS {
@@ -2308,6 +2634,9 @@ fn install_from_hand(
         let mut module = Module::new(ModuleKind::of(&item), Relative::None, Filter::any());
         if let Some(target) = selected {
             module = module.with_target(target);
+        }
+        if !selected_list.is_empty() {
+            module = module.with_targets(selected_list);
         }
         modules.push(module);
         write_modules(nbt, &modules);
@@ -2675,6 +3004,25 @@ fn module_line(
         }
         _ => String::new(),
     };
+    // A distributor's target list and its two settings fields are the module
+    // screen's; the readout names them, push or pull included.
+    let distributor = match module.kind {
+        ModuleKind::Distributor => {
+            let held: Vec<String> = module.targets().iter().map(Target::at_text).collect();
+            let settings = module.distributor();
+            format!(
+                " targets={} strategy={} {}",
+                if held.is_empty() {
+                    "none".to_string()
+                } else {
+                    held.join("|")
+                },
+                settings.strategy.name(),
+                if settings.pulling { "pull" } else { "push" }
+            )
+        }
+        _ => String::new(),
+    };
     // `CompiledModule.getItemsPerTick`: a module holding Stack Augments moves a
     // count of its own, so say how many — beside the slots that decided it. A
     // module without one moves the router's count, which the summary line names.
@@ -2704,7 +3052,7 @@ fn module_line(
         format!(" augments {}", list.join(","))
     };
     format!(
-        "module {index} at {},{},{}: {} dir={} target={target}{at}{range}{fling}{breaker}{detect}{template}{items}{regulate}{augments} filter {mode} {list}",
+        "module {index} at {},{},{}: {} dir={} target={target}{at}{range}{fling}{breaker}{detect}{template}{distributor}{items}{regulate}{augments} filter {mode} {list}",
         pos[0],
         pos[1],
         pos[2],
@@ -2768,7 +3116,7 @@ pub(crate) fn declare_commands(commands: &mut Vec<Command>) {
 /// player-chosen coordinates — and `install`/`upgrade`/`augment` add to it with no
 /// item cost — so they are gamemaster tools (level 2), as `/data` is; `info` is a
 /// readout.
-pub(crate) fn usages() -> [(&'static str, u8); 15] {
+pub(crate) fn usages() -> [(&'static str, u8); 16] {
     [
         ("modularrouters info <pos:block_pos>", 0),
         (
@@ -2822,6 +3170,10 @@ pub(crate) fn usages() -> [(&'static str, u8); 15] {
         ),
         (
             "modularrouters template <pos:block_pos> <slot:integer> <index:integer> <count:integer> <item:text>",
+            2,
+        ),
+        (
+            "modularrouters distributor <pos:block_pos> <slot:integer> <strategy:word> <direction:word>",
             2,
         ),
     ]
@@ -3023,6 +3375,18 @@ pub(crate) fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEv
             let line = set_template(host, level, pos, slot, index, item, count);
             say(host, &line);
         }
+        ["distributor"] => {
+            let (Some(slot), Some(strategy), Some(direction)) = (
+                integer(invocation, "slot"),
+                word(invocation, "strategy"),
+                word(invocation, "direction"),
+            ) else {
+                say(host, USAGE);
+                return Flow::Cancel;
+            };
+            let line = set_distributor(host, level, pos, slot, strategy, direction);
+            say(host, &line);
+        }
         _ => say(host, USAGE),
     }
     Flow::Cancel
@@ -3205,15 +3569,52 @@ fn set_target(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, slot: i32, a
         Some(Target::new(target_pos, face, &dimension))
     };
     let mut refused = false;
+    let mut was_distributor = false;
+    let mut distributor_count = 0usize;
+    let mut list_full = false;
+    let mut already_selected = false;
     let applied = edit_module(host, level, pos, slot, |module| {
         if !module.uses_target() {
             refused = true;
             return false;
         }
+        was_distributor = matches!(module.kind, ModuleKind::Distributor);
+        if was_distributor {
+            // The command adds to the distributor's list (or clears it with
+            // `none`); changing the list recompiles upstream, which resets
+            // the round-robin cursor, so the saved one goes with it.
+            if cleared {
+                module.set_targets(Vec::new());
+            } else if let Some(held) = &target {
+                if module.targets().contains(held) {
+                    already_selected = true;
+                    distributor_count = module.targets().len();
+                    return true;
+                }
+                if !module.add_target(held.clone()) {
+                    list_full = true;
+                    return false;
+                }
+            }
+            module.set_dist_next(0);
+            distributor_count = module.targets().len();
+            return true;
+        }
         module.target = target.clone();
         true
     });
-    if applied {
+    if applied && was_distributor {
+        if cleared {
+            format!("Modular Router: slot {slot} targets no inventories")
+        } else {
+            format!(
+                "Modular Router: slot {slot} targets {distributor_count} inventories (added {})",
+                target
+                    .as_ref()
+                    .map_or_else(|| "none".to_string(), Target::at_text)
+            )
+        }
+    } else if applied {
         match &target {
             Some(target) => format!(
                 "Modular Router: slot {slot} targets the inventory at {}",
@@ -3221,8 +3622,64 @@ fn set_target(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, slot: i32, a
             ),
             None => format!("Modular Router: slot {slot} has no target"),
         }
+    } else if already_selected {
+        format!(
+            "Modular Router: slot {slot} already targets that inventory ({distributor_count} selected)"
+        )
+    } else if list_full {
+        format!(
+            "Modular Router: slot {slot} already targets {DISTRIBUTOR_MAX_TARGETS} inventories (its limit)"
+        )
     } else if refused {
         format!("Modular Router: the module in slot {slot} does not use a target")
+    } else {
+        "Modular Router: no module in that slot".to_string()
+    }
+}
+
+/// `/modularrouters distributor <pos> <slot> <strategy> <push|pull>`: the
+/// module screen's strategy and direction buttons for a Distributor Module.
+/// Changing the settings recompiles upstream, resetting the round-robin
+/// cursor; the saved one goes with them here.
+fn set_distributor(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    slot: i32,
+    strategy: &str,
+    direction: &str,
+) -> String {
+    let Ok(slot) = usize::try_from(slot) else {
+        return "Usage: /modularrouters distributor <x> <y> <z> <slot> <strategy> <push|pull>"
+            .to_string();
+    };
+    let Some(strategy) = DistributionStrategy::from_name(strategy) else {
+        return "Unknown distribution strategy: round_robin, random, nearest_first or furthest_first"
+            .to_string();
+    };
+    let pulling = match direction {
+        "push" => false,
+        "pull" => true,
+        _ => return "Unknown direction: push or pull".to_string(),
+    };
+    let mut refused = false;
+    let applied = edit_module(host, level, pos, slot, |module| {
+        if !matches!(module.kind, ModuleKind::Distributor) {
+            refused = true;
+            return false;
+        }
+        module.set_distributor(Distributor::new(strategy, pulling));
+        module.set_dist_next(0);
+        true
+    });
+    if applied {
+        format!(
+            "Modular Router: slot {slot} distributes {} {}",
+            strategy.name(),
+            if pulling { "pull" } else { "push" }
+        )
+    } else if refused {
+        format!("Modular Router: the module in slot {slot} is not a distributor")
     } else {
         "Modular Router: no module in that slot".to_string()
     }
@@ -3403,8 +3860,12 @@ fn set_regulation(
     let mut had_augment = false;
     let applied = edit_module(host, level, pos, slot, |module| {
         found = true;
-        what = if module.kind.is_sender() {
-            // A sender's amount is the floor it tops its target up to…
+        what = if module.kind.is_sender()
+            && !(matches!(module.kind, ModuleKind::Distributor) && module.distributor().pulling)
+        {
+            // A sender's amount is the floor it tops its target up to… (a
+            // distributor pulling is a puller here: its amount is what it
+            // leaves in the source, `transferToRouter`'s regulation check)
             Regulates::Target
         } else if matches!(&module.kind, ModuleKind::Vacuum) {
             // …a vacuum's is the **cap** on the buffer it fills…
@@ -3705,7 +4166,7 @@ mod tests {
     #[test]
     fn the_readout_is_open_and_every_mutation_is_operator_gated() {
         let usages = usages();
-        assert_eq!(usages.len(), 15);
+        assert_eq!(usages.len(), 16);
         for (usage, level) in usages {
             let expected = if usage.contains(" info ") { 0 } else { 2 };
             assert_eq!(level, expected, "{usage}");
@@ -4744,5 +5205,83 @@ mod tests {
         nbt.insert(KEY_MODULES.into(), Tag::List(vec![Tag::Compound(entry)]));
         let read = read_modules(&nbt);
         assert_eq!(read[0].detector(), Detector::DEFAULT);
+    }
+
+    #[test]
+    fn a_distributor_module_line_names_its_targets_and_strategy() {
+        // The module screen's target list and strategy buttons have no GUI here;
+        // the readout is their stand-in.
+        use crate::runtime::{DistributionStrategy, Distributor};
+        let targets = vec![
+            Target::new([361, 100, -5], 2, "minecraft:the_end"),
+            Target::new([361, 100, -9], 2, "minecraft:the_end"),
+        ];
+        let module = Module::new(ModuleKind::Distributor, Relative::None, Filter::any())
+            .with_targets(targets);
+        let lines = describe([361, 100, 0], Facing::North, false, &[module], None, 0, 0);
+        assert_eq!(
+            lines[1],
+            "module 0 at 361,100,0: modularrouters:distributor_module dir=none target=none \
+             range=24 targets=361,100,-5|361,100,-9 strategy=round_robin push filter blacklist none"
+        );
+        let pulling = Module::new(ModuleKind::Distributor, Relative::None, Filter::any())
+            .with_distributor(Distributor::new(DistributionStrategy::NearestFirst, true));
+        let lines = describe([370, 100, 0], Facing::North, false, &[pulling], None, 0, 0);
+        assert_eq!(
+            lines[1],
+            "module 0 at 370,100,0: modularrouters:distributor_module dir=none target=none \
+             range=24 targets=none strategy=nearest_first pull filter blacklist none"
+        );
+    }
+
+    #[test]
+    fn a_distributor_modules_targets_strategy_and_cursor_survive_the_save() {
+        // The target list sits beside the single `Target` in the module entry
+        // (`Targets`, upstream's `MODULE_TARGET_LIST`); the strategy rides in
+        // `Distributor` and the round-robin cursor in `DistNext`.
+        use crate::runtime::{DistributionStrategy, Distributor};
+        let targets = vec![
+            Target::new([361, 100, -5], 2, "minecraft:the_end"),
+            Target::new([361, 100, -9], 2, "minecraft:the_end"),
+        ];
+        let mut module = Module::new(ModuleKind::Distributor, Relative::None, Filter::any())
+            .with_targets(targets.clone())
+            .with_distributor(Distributor::new(DistributionStrategy::FurthestFirst, true));
+        module.set_dist_next(1);
+        let mut nbt = Compound::new();
+        write_modules(&mut nbt, std::slice::from_ref(&module));
+        let read = read_modules(&nbt);
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].kind, ModuleKind::Distributor);
+        assert_eq!(read[0].targets(), targets.as_slice());
+        assert_eq!(
+            read[0].distributor(),
+            Distributor::new(DistributionStrategy::FurthestFirst, true)
+        );
+        assert_eq!(read[0].dist_next(), 1);
+        assert_eq!(read[0].target, None);
+        // A save naming nine targets reads capped at the distributor's eight.
+        let mut entry = Compound::new();
+        entry.insert(
+            MODULE_ITEM.into(),
+            Tag::String(ModuleKind::DISTRIBUTOR.into()),
+        );
+        let saved: Vec<Tag> = (0..9)
+            .map(|i| {
+                Tag::Compound(target_entry(&Target::new(
+                    [361, 100, -5 - i],
+                    2,
+                    "minecraft:the_end",
+                )))
+            })
+            .collect();
+        entry.insert(MODULE_TARGETS.into(), Tag::List(saved));
+        let mut nbt = Compound::new();
+        nbt.insert(KEY_MODULES.into(), Tag::List(vec![Tag::Compound(entry)]));
+        let read = read_modules(&nbt);
+        assert_eq!(
+            read[0].targets().len(),
+            crate::runtime::DISTRIBUTOR_MAX_TARGETS
+        );
     }
 }

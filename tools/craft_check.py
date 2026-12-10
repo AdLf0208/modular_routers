@@ -55,6 +55,7 @@ BREAKER_MODULE = "modularrouters:breaker_module"
 EXTRUDER1_MODULE = "modularrouters:extruder_module_1"
 EXTRUDER2_MODULE = "modularrouters:extruder_module_2"
 DETECTOR_MODULE = "modularrouters:detector_module"
+DISTRIBUTOR_MODULE = "modularrouters:distributor_module"
 
 
 def main() -> int:
@@ -480,6 +481,17 @@ def main() -> int:
         ],
         EXTRUDER2_MODULE, 1, "minecraft:chest",
     )
+    # The Distributor Module: the jar's shaped recipe — a blank module flanked
+    # by two Sender Mk2s with a third sender above the blank (" S "/"SMS").
+    check(
+        "distributor module: a blank module and three sender Mk2s, shaped",
+        [(BLANK, 1), (SENDER2, 3)],
+        [
+            (SENDER2, every(GRID["tm"], GRID["ml"], GRID["mr"])),
+            (BLANK, every(GRID["mm"])),
+        ],
+        DISTRIBUTOR_MODULE, 1, SENDER2,
+    )
 
     # --- controls: a wrong ingredient leaves the result empty ----------------
     empty_control(
@@ -648,6 +660,15 @@ def main() -> int:
         [(BLANK, every(GRID["tl"])), ("minecraft:stick", every(GRID["mm"]))],
     )
     empty_control(
+        "distributor module with a stick where the top sender goes",
+        [(BLANK, 1), (SENDER2, 2), ("minecraft:stick", 1)],
+        [
+            (SENDER2, every(GRID["ml"], GRID["mr"])),
+            (BLANK, every(GRID["mm"])),
+            ("minecraft:stick", every(GRID["tm"])),
+        ],
+    )
+    empty_control(
         "vacuum module with a stick where the ender eye goes",
         [(BLANK, 1), ("minecraft:hopper", 1), ("minecraft:stick", 1)],
         [
@@ -661,8 +682,8 @@ def main() -> int:
         for line in failures:
             print(f"  FAIL {line}", file=sys.stderr)
         return 1
-    print("  twenty-seven carried recipes craft their declared id and count, the grid empties,")
-    print("  each distinctive ingredient is consumed, and twenty wrong-ingredient controls craft nothing")
+    print("  twenty-eight carried recipes craft their declared id and count, the grid empties,")
+    print("  each distinctive ingredient is consumed, and twenty-one wrong-ingredient controls craft nothing")
     return 0
 
 

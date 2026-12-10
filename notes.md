@@ -3,10 +3,10 @@
 Class **content**, tier **machines**, core, priority P0.
 Ported from **Modular Routers** `modularrouters` 13.2.7+mc1.21.1
 (<https://github.com/desht/ModularRouters>, **MIT**, rank 0), Minecraft Java
-1.21.1 NeoForge. Status: `ported-partial` — twenty slices, gaps recorded below.
+1.21.1 NeoForge. Status: `ported-partial` — twenty-one slices, gaps recorded below.
 
 **Format since 2026-11-18: the Horizon SDK package** (`horizon-mod.toml` with `api = "0.2"`, one
-`src/lib.rs` `impl Hooks`, content at the package root), version **0.2.20** — 0.2.0 was the SDK
+`src/lib.rs` `impl Hooks`, content at the package root), version **0.2.21** — 0.2.0 was the SDK
 migration that superseded the closed `.hnmod` submission **PR #870**, 0.2.1 the review fixes, 0.2.2
 the recipe/loot repair of 2026-11-21, 0.2.3 the registered-module path of 2026-11-21, 0.2.4 the
 Speed/Stack upgrade items with the router's five upgrade slots, 0.2.5 the ranged Puller Mk2
@@ -18,7 +18,8 @@ vacuum's review fix (all on 2026-11-23), 0.2.15 the Placer Module (2026-11-23) a
 0.2.16 the Breaker Module and 0.2.17 the Extruder Module Mk1 (both 2026-11-24), 0.2.18 the
 re-cut at pin `11cd443` with `sender_module_3` re-measured and still
 `blocked(cross-level-capability)` (2026-12-10, slice 18 below), 0.2.19 the Detector Module
-(2026-12-10, slice 19 below), 0.2.20 the Extruder Module Mk2 (2026-12-10, slice 20 below). Pin: SDK
+(2026-12-10, slice 19 below), 0.2.20 the Extruder Module Mk2 (2026-12-10, slice 20 below),
+0.2.21 the Distributor Module (2026-12-10, slice 21 below). Pin: SDK
 nightly `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, horizon-mixins
 `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, game 26.3 (0.2.17 and earlier named
 `0a875da91dbbfdcb7ba8c42c11341aa229af51a`, retired: its assets answer 404; the package
@@ -2804,7 +2805,8 @@ Every family the jar carries, against what this port does with it. `tested` name
 | **Extruder Module Mk1 (a redstone arm: powered it places the buffer's block one further along its direction per operation, unpowered it breaks the last one with its saved pickaxe and collects the drops into the buffer; reach 16, up to 32 with Range Augments)** | **tested** | E2E Y — one stone in the buffer with a redstone block behind a north-facing router puts `minecraft:stone` at `(281,100,-1)` and leaves the buffer **0**; the same rig with **no signal**, with a **dirt whitelist** and with **`dir=none`** places nothing and keeps its one stone; at a forced distance of 1 a **stone-tier stick refuses diamond ore** while an iron pickaxe takes one diamond; removing the signal returns the block to **air** and puts **1 cobblestone** in the buffer; readout names `range=16 pickaxe=…`, and its three-ingredient recipe crafts in a real table with the breaker consumed and a stick control empty. `runtime::tests` cover the kind, the 16/32 range and its clamp, the power rule and both offsets; `support::tests` the readout |
 | **Detector Module (emits its saved redstone level from the router block while the buffer's item passes its filter; default 15 weak, `dir=none` fills every face)** | **tested** | E2E Z — a lamp on the output face of a north-facing router with eight stone buffered **lights**, the router reads `can_emit=true`; a wire pair beyond it reads **exactly power 15 then 14**; a **dirt whitelist** and an **empty buffer** leave their lamps **dark** (the differentials; the empty rig still advertises `can_emit=true`, as upstream's `onCompiled` sets it); a **strong 7** conducts through a stone block to read **exactly power 7** on the wire beyond it; its readout names `detect=15 weak` / `detect=7 strong`, and its recipe crafts in a real table with the comparator consumed and a stick control empty. `runtime::tests` cover the emission rule (the buffer's filter test, the empty buffer, `dir=none` filling every face, a later detector overwriting a face), `Detector::validated` (an out-of-range level discards the whole setting), the weak/strong direct-read answers, and the kind's no-Stack/no-Regulator limits; `support::tests` the readout line and the save round trip |
 | **Extruder Module Mk2 (the Mk1 arm fed from a ghost-template buffer: powered it puts out camouflaged template frames per template entry — a non-block entry is a spacer — unpowered it takes its own frames back; range 32, up to 64)** | **tested** | E2E AA — a stone template (`/modularrouters template` slot 0) on a powered north-facing arm puts a `modularrouters:template_frame` at `(341,100,-1)` reading `{Name: "minecraft:stone"}` back through `/data get block`, with the buffer **empty**, the chest behind the frame still **8** and the template still `stone x1` after placing and withdrawing (copied, never consumed); a dirt template camouflages **dirt** (the template decides, read back the same way); no signal places nothing; a stick spacer steps over to a stone frame at `-2` with air at `-1`; `dir=none` places nothing; removing the signal takes the frame back to air; readout names `range=32 template=minecraft:stone x1`, and its recipe crafts in a real table with the chest consumed and a stick control empty. `runtime::tests` cover the kind, the 32/64 range and its clamp, and `extruder2_template` (slot order, count expansion, first-empty stop, range cap); `support::tests` the readout and the template save round trip (hole preserved) |
-| other modules not named above (`distributor`, `energy_distributor`, `energy_output`, `fluid`/`fluid_2`, `player`, `activator`, `creative`) | not ported (a foreign/other id is carried and shown, never run) | gap 1 |
+| **Distributor Module (a Sender/Puller Mk2 over a list of up to eight selected inventories, targets sorted nearest-first and picked by the saved strategy — round robin by default, pushing; pulling is the settings' other direction)** | **tested** | E2E AB — two sneak-selected chests (toggle off/on included) with eight stone buffered split **4/4** at the default round robin with the buffer **empty** (parsed `ctl container` counts); a single-target **Sender Mk2** beside it puts all **8** in its own chest (the differential); **nearest_first** fills the near chest with **8** and the far with **0**; a distributor with **no target** keeps all **8**; a **pulling** round-robin distributor takes **8** into its buffer leaving **4** in each source; readout names `targets=… strategy=… push|pull`, and its shaped recipe (blank + three Sender Mk2s) crafts in a real table with a stick control empty. `runtime::tests` cover the kind/range, `distributor_choice` (cursor advance-first + wrap + skip a refusing target, nearest, furthest, random unchecked, empty), and the distinct-capped-8 list; `support::tests` the readout and the save round trip (targets beside `Target`, strategy, pulling, cursor) |
+| other modules not named above (`energy_distributor`, `energy_output`, `fluid`/`fluid_2`, `player`, `activator`, `creative`) | not ported (a foreign/other id is carried and shown, never run) | gap 1 |
 | **Placer Module (buffer → one block in the module's direction: the item's block form is written into a replaceable state, one item per placement, down to the module's regulation amount)** | **tested** | E2E W — eight stone in a placer's buffer with `dir=front` on a north-facing router become **one stone block** at `(x,100,-1)`, the buffer **7**, and every later operation is refused because the block is occupied (the artefact's one-destination rule; the brief's "buffer 0 after eight operations" is arithmetically impossible and was not coded as a claim); the identical placer with **no direction** places nothing (buffer 8, air unchanged), a buffer of **stick** places nothing (no block form, buffer 8), a whitelist naming **dirt** places nothing (buffer 8), a placer whose destination **already holds stone** places nothing (buffer 8, block unchanged), `dir=up` places **above** the router with none north (buffer 7), and a Regulator Augment at **3** refuses a buffer of exactly three (buffer 3, air) and places one of **four** (buffer 3, stone) — the buffer's floor; the **Stack Augment is refused on the module itself** and its rig still takes exactly one item for its one placement, which is the row that was `blocked(module-kind)` until this slice; its readout is `modularrouters:placer_module dir=front target=north`, with `regulate=3 augments regulator` once augmented; `runtime::tests` cover `pick_place` (one per operation, the floor at/below the count, the filter, the empty buffer and no count parameter), the kind and its augment limits (none of the Stack Augment, one Regulator), the direction (`dir=none` has no face) and the target block; `support::tests` the readout lines |
 | **Breaker Module (block → buffer: the block in the module's direction is broken with its saved pickaxe and the drops that pass the filter go into the buffer)** | **tested** | E2E X — ten rigs at x=241…268: iron on stone reads **air** with **1 cobblestone** in the buffer; a dirt whitelist leaves the stone and the buffer at 0; glass breaks to air for no drops (the artefact's no-drops + blacklist branch); a **Regulator Augment amount 4 with a buffer already at 4** breaks nothing (`amount > count` is required), while X1's empty buffer breaks; `MatchType BLOCK` with a stone filter breaks and a cobble filter refuses the same stone while `MatchType ITEM` does the opposite; a **stick** in the pickaxe slot is the artefact's `Tiers.STONE` fallback and refuses diamond ore (`incorrect_for_stone_tool`) while an iron pickaxe takes **1 diamond**; `dir=none` breaks nothing; its readout names `pickaxe=` and `match=`, its recipe crafts in a real table with the pickaxe consumed and a stick control empty, and J2 gives and reads back the item; `runtime::tests` cover `break_decision` (drop-pass, no-drop/whitelist, the block-item match, the empty-whitelist refusal), `break_allowed` (inbound floor at/below/above), `MatchType`'s serialized names and `tool_tier`'s stone fallback, `support::tests` the readout and the saved settings |
 | **Speed Upgrade + Stack Upgrade items, and the router's five upgrade slots** (insert rules, per-slot limits, removal, the save) | **tested** | E2E L — right-click install changes `2 item(s) every 20 ticks` and a per-step `+2` against an un-upgraded router's `+1`; one Speed → `18 ticks`, four → `12 ticks`; a 360-tick window delivers 60 against 18; `upgrade … remove` hands the item back and the readout follows; a 5 × 9-speed save is `45 speed` at the 2-tick floor and a sixth upgrade is refused; a tagged upgrade this build does not run is refused; the slots survive a relaunch; `runtime::tests` cover the limits, the cut-to-five read and the carried foreign id |
@@ -2908,6 +2910,17 @@ binary does not list the port's own tests.
    `update_neighbors` — upstream's `handleRedstoneEmission`, strong faces
    included. **The brief's chest-count premise was wrong** and was not coded:
    the jar counts nothing in a chest; it tests the *buffer* (see slice 19).
+   **`distributor_module` ships** (slice 21, E2E AB): the Sender Mk2's move
+   over a *list* of up to eight selected inventories (`Targets` beside the
+   single `Target` in the module save — the gauge found the list expressible,
+   `distributor/target-list-gauge.log`), sorted nearest-first each operation
+   and picked by its saved strategy (round robin default, `/modularrouters
+   distributor <pos> <slot> <strategy> <push|pull>`; sneak-clicking toggles a
+   chest in the list on the item). Random's index is mixed from the operation
+   tick and position (no level-RNG route reaches a block-entity tick at this
+   pin), the round-robin cursor is saved in the entry (upstream resets it on
+   recompile), and the item carries the plain push model (the jar's `mode`
+   override predicate is not carried).
    **`sender_module_3` is `blocked(cross-level-capability)`**: probed in game on 2026-11-23 (see
    *Blocked: the Sender Module Mk3*). The kind, its unlimited target rule and its no-`range=` readout
    all work and a same-level target 60 blocks out receives items, but an End tick cannot reach an
@@ -3709,25 +3722,210 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Package 0.2.20: **189,539 B**, SHA-256 `ffaa2127d76f2a5dcff07f8681999e1fb1b28561330b65d2fd6202f289e09402`,
 155 entries, no `Cargo.lock`.
 
+## Slice 21 (2026-12-10) — the Distributor Module: the target list sits beside `Target` (0.2.21)
+
+Slice chosen from this file's own `## Next slice` — gap 1's `distributor_module`, gauged first on
+the target-list save shape, with `blocked(target-list)` as the brief's stop. Tier fit:
+**machines**, the ledger row — a targeted sender/puller variant over a saved list, riding the
+Sender Mk2's ITEMS path and the module save; no new machine or renderer. **The gauge came back
+expressible**, so the slice implements. One brief premise was wrong and was not coded, as in
+slices 17, 19 and 20: the brief's pull expectation is not in this slice's assertion (the brief
+asks for the push rig), and the first AB5 draft asserted an unregulated pull stops at eight —
+the artefact pulls until the buffer is full or the sources empty, so AB5 carries a Regulator
+Augment at 4 to pin the same stable end state (see *Harness findings*).
+
+**The measurement** (`../_shared/evidence/modularrouters/distributor/target-list-gauge.log`,
+pin `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, jar `modular-routers-13.2.7+mc1.21.1.jar`,
+upstream `a26024345ee5d565bb79bf48e5a7fe37a27bba90`): `DistributorModule extends SenderModule2`
+(range 24/48, `getMaxTargets` **8**), settings `DistributorSettings.DEFAULT` =
+**(ROUND_ROBIN, FROM_ROUTER)** — push round robin. `setupTargets` sorts the selected set
+nearest-first (distSqr, cross-dimension penalised); `getEffectiveTarget` advances the
+round-robin cursor *before* testing acceptance (`okToInsert` = simulate-insert of the peeked
+stack fully accepted; `okToExtract` for a pull), nearest/furthest take the first/last accepting
+entry, and RANDOM takes one index with no acceptance check. The target list is a set on the
+module item (`MODULE_TARGET_LIST`); in this port a module entry is an open compound that already
+carries list-valued keys beside the single `Target` (the Extruder Mk2 `Template` list, the
+`Augments` list — both slices 6/20 precedents), and the tick already writes per-router state
+into the save (`ExtruderDist`, slices 17/20). So `Targets` (a list of the single target's
+entry shape), `Distributor` (`{strategy, pulling}`) and `DistNext` (the cursor) all sit in the
+module entry with no new surface. Default-strategy arithmetic for the brief's rig: sorted
+[near, far], cursor 0, one item per operation — picks alternate far, near … so eight stone
+land **4/4** with the buffer empty.
+
+### The artefact's rule, re-read
+
+| upstream | what it says | used for |
+|---|---|---|
+| `item/module/DistributorModule` | extends `SenderModule2`; `getMaxTargets` 8; settings component default | `ModuleKind::Distributor`, range 24/48, `DISTRIBUTOR_MAX_TARGETS` |
+| `CompiledDistributorModule.DistributorSettings` | `(strategy, direction)`, default `(ROUND_ROBIN, FROM_ROUTER)` | `Distributor { strategy, pulling }` + `DEFAULT` |
+| `CompiledDistributorModule.setupTargets` / `getEffectiveTarget` | targets sorted nearest-first; RR advances first then first accepting (`okToInsert`/`okToExtract`); RANDOM unchecked index; NEAREST/FURTHEST first/last accepting; cursor starts 0 | `distributor_choice` + the support acceptance probes |
+| `CompiledDistributorModule.execute` / `executePull` | pull when `TO_ROUTER` (buffer empty-or-filtered), else the Sender Mk2/1 push with the regulator target quota | both arms reuse `send_to` / `pull` |
+| `ITargetedModule.getTargets` | a set capped at the module's max | `with_targets` dedup + cap 8 |
+| jar `recipe/distributor_module.json` | shaped `" S "/"SMS"`, blank + 2× Sender Mk2 → 1 | the carried recipe (three Sender Mk2s consumed) |
+
+### How it works here
+
+- **`src/runtime.rs`** — `ModuleKind::Distributor` (targeted, sender, 24/48);
+  `DistributionStrategy` (the four serialized names, `DEFAULT` round robin);
+  `Distributor { strategy, pulling }`; `Module.targets` (distinct, capped 8),
+  `.distributor`, `.dist_next` with their accessors; `distributor_choice`
+  (upstream's scan semantics over a pre-sorted list, returning the pick and the
+  cursor to save).
+- **`src/support.rs`** — save keys `Targets`/`Distributor`/`DistNext` beside
+  `Target`; `distributor_operation` (same-world in-range targets sorted
+  nearest-first, acceptance probed per target — total `capacity` for the push,
+  `pick_pull` for the pull — then `send_to`/`pull` reused unchanged, cursor
+  patched into the saved entry in the tick); readout
+  `targets=<at>|<at> strategy=<name> push|pull`; `/modularrouters distributor
+  <pos> <slot> <strategy> <push|pull>` (resets the cursor, as a recompile
+  does); the `target` command adds to the list (`none` clears); sneak-clicking
+  a chest with the distributor in hand toggles it in the item's declared
+  `modularrouters:targets` list component, carried into the install.
+- **Content** — distributor item (definition, plain push model, jar textures
+  incl. the pull texture), the shaped recipe, `modules` tag, lang and creative
+  tab. `craft_check.py` gains the recipe + control (now **28 recipes / 21
+  controls**).
+
+### Deviations, stated
+
+- **RANDOM's index is mixed from the operation tick and the router's position.**
+  Upstream draws from the level's random inside the choice; `LevelRandomHost`
+  is handed to other hooks at this pin, not to a block-entity tick, so there is
+  no level-RNG route here. The index is uniform over the list across
+  operations, which is all the strategy promises; the other three strategies
+  are exact.
+- **The cursor persists in the save** (`DistNext`); upstream holds it in the
+  compiled module and resets it on recompile/load. Counts over any whole
+  number of rounds are unaffected; the cursor is also reset by the distributor
+  and target commands, as a recompile would.
+- **The item carries the plain push model.** The jar's model switches to the
+  pull texture on a `modularrouters:mode` predicate the pin does not carry;
+  pull mode is named in the readout instead.
+- **Acceptance probes reuse this port's existing rules**: push acceptance is
+  the handler's total capacity for the buffer resource (upstream's
+  simulate-insert; a partially-accepting target refuses, as upstream's
+  remainder-empty test does), pull acceptance is `pick_pull` (filter +
+  buffer-resource + regulation), where upstream scans for an extractable slot.
+- **One port defect of its own, found and fixed in game:** `/modularrouters
+  regulate` called a *pulling* distributor's amount a target floor, because
+  `is_sender()` includes the distributor unconditionally. Its amount is a
+  source floor in pull mode (`transferToRouter`'s regulation check), and the
+  reply now says so (pull AB5's `leaves 4 item(s) in the source`).
+
+### Harness findings worth recording
+
+- **Buffer-before counts are echoed, not asserted at exactly 8** (phase R's
+  pattern): a rig's own operation tick can fire between its buffer merge and
+  the read (the first focused run failed exactly there — 361 read 8, 364 read
+  7 having already sent one). The exact counts after the long wait are the
+  assertion.
+- **AB5 first drained both sources (buffer 16, sources 0/0)** — the artefact's
+  behaviour, not a defect: an unregulated pull stops only at a full buffer
+  (`isBufferFull`, max stack). AB5 now carries a Regulator Augment at 4, which
+  pins the brief's stable end state (buffer 8, sources 4/4) through upstream's
+  own regulation rule.
+- **P3's bare direction `say`s raced the readout under load** (the full leg's
+  first run: replies landed seconds after `expect_info` read the old
+  direction). P3 now asserts each `points front` reply before reading.
+
+### TDD, in the order the ruling asks for
+
+**Red, unit** — five runtime tests (`distributor_choice` round robin/nearest/
+furthest/random, the kind+range, the capped distinct list) and two support
+tests (readout line, save round trip incl. a nine-target save reading capped
+at eight) written before any of the names existed
+(`distributor/slice21-test-red.log`, **63 errors**, exit 101).
+
+**Red, in game** — phase AB written first and run on the shipped **0.2.20**
+game (`modularrouters-e2e/e2e-red-distributor.log`):
+
+```
+== AB: the Distributor Module — a target list, round robin by default ==
+FAIL: give modularrouters:distributor_module failed (is the distributor in this package?)
+EXIT:1
+```
+
+Then the minimal implementation, then the same phase green.
+
+### In game, at 11cd443 (`tools/e2e.sh`, full leg `modularrouters-e2e/e2e-launcher-0.2.21.log`)
+
+```
+== AB: the Distributor Module — a target list, round robin by default ==
+  AB1 (round robin push, 8 buffered): near 4, far 4, buffer 0
+  AB2 (Sender Mk2, one target):       its chest 8, buffer 0
+  AB3 (nearest first push):           near 8, far 0, buffer 0
+  AB4 (no target selected):           buffer 8, near 0, far 0
+  AB5 (round robin pull):             buffer 8, near source 4, far source 4
+  distributor module: a blank module and three sender Mk2s, shaped -> {"count": 1, "item": "modularrouters:distributor_module", "slot": 200}
+PASS: … EXIT:0
+```
+
+**Why the assertions can fail.** (1) The 0.2.20 run above refuses the item
+(`EXIT:1`). (2) **AB1's 4/4 is exact, not a sum**: a distributor that always
+picked one target (the nearest-first bug, or a cursor that never advanced)
+reads 8/0 and fails; AB3 proves the strategy word itself moves the split
+(8/0 with `nearest_first` on the identical rig shape). (3) **AB2 is the
+brief's differential**: the single-target Sender Mk2 beside it puts all 8 in
+its own chest — one target takes everything, where the distributor splits.
+(4) **AB4** is the no-selection differential (buffer keeps 8, chests 0), and
+**AB5** proves the pull direction round-robins too: both sources stop at
+their regulated 4, which a one-source pull cannot produce. (5) AB1's targets
+arrive by sneak-click (toggle off and on included) and read back in `info`
+before and after the run, so the list on the item is the list that ran.
+`SELFTEST=distributor` inverts AB1's near-chest count (`FAIL: SELFTEST: the
+near chest holds 4 stone, so the check is alive`, `EXIT:1`,
+`modularrouters-e2e/e2e-selftest-distributor-0.2.21.log`), and the unmodded
+control game in the same leg knows neither block nor item. No screenshot
+oracle in this leg (assertions are parsed `ctl container` counts, headless);
+nothing visual is claimed.
+
+### Ladder (every compile step in a `build-slot.sh` lease, `CARGO_INCREMENTAL=0`; BUILD_LOCAL was set only for the scoped rustfmt formatting step and the launcher game build, as every slice's has — it drives the local launcher cache the remote runner cannot)
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| gauge | jar/upstream distributor read + port save-shape inventory | list expressible beside `Target`; verdict: implement | `distributor/target-list-gauge.log` |
+| red, unit | `cargo test --offline` before the names existed | **63 errors**, exit 101 | `distributor/slice21-test-red.log` |
+| red, in game | `tools/e2e.sh` phase AB on the **0.2.20** game | `give modularrouters:distributor_module failed`, `FAIL`, `EXIT:1` | `modularrouters-e2e/e2e-red-distributor.log` |
+| tests | `cargo test --offline` | **114 passed**, 0 failed | `distributor/slice21-test.log` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings | `distributor/slice21-clippy.log` |
+| format | `rustfmt --edition 2024 src/{lib,support,runtime}.rs` (scoped `BUILD_LOCAL=1`) + `cargo fmt --check` | exit 0, empty diff | `distributor/slice21-fmt.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` (twice) | second build `cmp`-identical, **201,668 B** | `distributor/slice21-build.log`, `slice21-build-second.log` |
+| registry check | `cargo horizon-mod check modularrouters.hmod` | `modularrouters 0.2.21 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, exit 0 | `distributor/slice21-check-fits.log` |
+| fits the pin | `… fits modularrouters.hmod --build 11cd443…` | `11cd443  made for`, exit 0; **161 entries**, no `Cargo.lock` | `distributor/slice21-check-fits.log` |
+| gate | `python3 ports/tools/verify-sdk-package.py modularrouters` | **1/1**, exit 0 | this session |
+| manifest bump | `launcher-game.sh build modularrouters` (scoped `BUILD_LOCAL=1`; one launcher-lock retry) | `Compiling modularrouters (1 of 1)`; `native build … on 11cd443: modularrouters 0.2.21` | `distributor/slice21-launcher-build.log` |
+| focused leg | `ONLY=Y tools/e2e.sh` (AB + the Y/Z/AA regressions outside the gate) | **PASS** + `EXIT:0`, AB1 4/4/0, AB2 8/0, AB3 8/0/0, AB4 buffer 8, AB5 buffer 8 sources 4/4 | `modularrouters-e2e/e2e-distributor-focused-0.2.21.log` |
+| the leg | `tools/e2e.sh` (full, phases A–AB, J1–J4, K, L) | **PASS** + `EXIT:0` | `modularrouters-e2e/e2e-launcher-0.2.21.log` |
+| the counterfactual | `SELFTEST=distributor ONLY=Y tools/e2e.sh` | `FAIL: SELFTEST: the near chest holds 4 stone…` + `EXIT:1` | `modularrouters-e2e/e2e-selftest-distributor-0.2.21.log` |
+| the logs | `check-e2e-logs.py modularrouters --strict` and `… modularrouters-e2e --strict` | exit 0 (see this session) | this session |
+
+Evidence hygiene note: `repin-11cd443/e2e-selftest.log` was again the 72-byte build-slot launch
+stub slices 19/20 preserved as `.txt`; renamed to `e2e-selftest-launch-stub.txt` (bytes
+preserved, nothing fabricated) so the plain-form strict log check reads verdicts only.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+
+Package 0.2.21: **201,668 B**, SHA-256 `cc1324eb07e28c486c9fa970f21a2b5180ba9a18fc5a53eb8457777d1241c331`,
+161 entries, no `Cargo.lock`.
+
 ## Next slice
 
-Gap 1's **`distributor_module`**, from the gap list: *"**Modules**: …
-`extruder_1`/`_2` …"* with both extruders shipped (slices 17 and 20) and the
-distributor the next transfer family. Tier fit: **machines** — it is a targeted
-sender/puller variant (`CompiledDistributorModule extends CompiledSenderModule2` with a
-saved strategy and a target *list*, where this port's `Target` is one block), so it rides
-the sender's ITEMS path and the module save; no new machine or renderer. Gauged first on
-the target-list save shape (a list of `Target` compounds beside the single `Target` the
-Mk2s carry) and the strategy default read from the jar (`DistributorSettings`), with
-`blocked(target-list)` as the stop if the list cannot be expressed. The in-game assertion
-that would prove it: a distributor with two selected chests, eight stone in the buffer,
-after enough operations assert both chests' counts match the jar's default strategy
-(read back through `ctl container`, never the absence of an error), the buffer empty, a
-single-target Sender Mk2 beside it delivering only to its own chest (the differential),
-and `SELFTEST=distributor` inverting the first chest's count assertion to
-`FAIL`/`EXIT:1`. The energy and fluid families stay behind their router-side buffers
-(neither exists in this port yet — gaps 2/6), and `activator` behind the pin's missing
-callable item-`useOn` (the Placer's recorded deviation).
+Gap 1's **`player_module`**, from the gap list: *"**Modules**: … `distributor` …"* with the
+distributor shipped (slice 21) and the player module the next transfer family that is not
+behind a missing router buffer. Tier fit: **machines** — `CompiledPlayerModule` moves items
+between the buffer and a *player's* inventory (its saved owner profile, `PlayerSettings`
+direction), so it rides the pull/send rules with a player handler instead of a block one; no
+new machine or renderer. Gauged first on whether a player inventory can be reached by the
+saved owner identity at this pin (the port only ever reads the acting player's inventory
+today), with `blocked(player-inventory)` as the stop if it cannot. The in-game assertion
+that would prove it: the owner player's inventory holding eight stone, a `TO_ROUTER` player
+module pulling after enough operations leaving the buffer at **8** and the inventory at
+**0** (`ctl inventory`, never the absence of an error), a non-owner/second player (or the
+same player with the module's direction reversed and an empty buffer) moving nothing as the
+differential, and `SELFTEST=player` inverting the buffer count to `FAIL`/`EXIT:1`. The
+energy and fluid families stay behind their router-side buffers (neither exists in this port
+yet — gaps 2/6), `activator` behind the pin's missing callable item-`useOn` (the Placer's
+recorded deviation), and `sender_module_3` stays `blocked(cross-level-capability)`.
 
 ### Historical (superseded) next-slice text
 

@@ -52,6 +52,9 @@ impl Hooks for Mod {
     /// registered before any content loads.
     fn component_types(&self, _context: &RegistrationContext, event: &mut ComponentTypesEvent<'_>) {
         event.types.push(support::target_component().to_string());
+        event
+            .types
+            .push(support::target_list_component().to_string());
     }
 
     /// Right-clicking a router with a module or an upgrade installs it, and a

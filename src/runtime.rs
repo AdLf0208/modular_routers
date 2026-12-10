@@ -71,6 +71,9 @@ pub const EXTRUDER2_MAX_RANGE: i32 = 64;
 /// `Extruder2ModuleMenu.TEMPLATE_SLOTS`: the Mk2's ghost-template buffer has
 /// nine slots, each holding a stack count of one item.
 pub const EXTRUDER2_TEMPLATE_SLOTS: usize = 9;
+/// `DistributorModule.getMaxTargets`: a Distributor Module targets at most
+/// eight inventories, where every other targeted module takes one.
+pub const DISTRIBUTOR_MAX_TARGETS: usize = 8;
 /// `FlingerModule.MIN_SPEED` / `MAX_SPEED`: the speed a flinger's item leaves
 /// with, in blocks per tick (`Vec3.scale(speed)` on the unit aim vector).
 pub const FLINGER_MIN_SPEED: f32 = 0.0;
@@ -348,6 +351,10 @@ pub enum ModuleKind {
     /// `modularrouters:detector_module`: emits a redstone signal in its
     /// direction while the buffer's item passes its filter.
     Detector,
+    /// `modularrouters:distributor_module`: a Sender Mk2 (or, pulling, a
+    /// Puller Mk2) over a *list* of selected blocks, chosen by its saved
+    /// distribution strategy.
+    Distributor,
     /// A module this port does not implement, carried by its id.
     Registered(String),
 }
@@ -366,6 +373,7 @@ impl ModuleKind {
     pub const EXTRUDER1: &'static str = "modularrouters:extruder_module_1";
     pub const EXTRUDER2: &'static str = "modularrouters:extruder_module_2";
     pub const DETECTOR: &'static str = "modularrouters:detector_module";
+    pub const DISTRIBUTOR: &'static str = "modularrouters:distributor_module";
 
     /// The kind an item id names: one of the modules this port runs, or a
     /// registered kind that keeps the id unchanged.
@@ -385,6 +393,7 @@ impl ModuleKind {
             Self::EXTRUDER1 => ModuleKind::Extruder1,
             Self::EXTRUDER2 => ModuleKind::Extruder2,
             Self::DETECTOR => ModuleKind::Detector,
+            Self::DISTRIBUTOR => ModuleKind::Distributor,
             other => ModuleKind::Registered(other.to_string()),
         }
     }
@@ -407,6 +416,7 @@ impl ModuleKind {
                 | ModuleKind::Extruder1
                 | ModuleKind::Extruder2
                 | ModuleKind::Detector
+                | ModuleKind::Distributor
         )
     }
 
@@ -415,7 +425,10 @@ impl ModuleKind {
     /// where a puller's or a void's is what is left in the source.
     #[must_use]
     pub fn is_sender(&self) -> bool {
-        matches!(self, ModuleKind::SenderMk1 | ModuleKind::SenderMk2)
+        matches!(
+            self,
+            ModuleKind::SenderMk1 | ModuleKind::SenderMk2 | ModuleKind::Distributor
+        )
     }
 
     /// Whether the module works on a block the player **selected** rather than the
@@ -423,7 +436,10 @@ impl ModuleKind {
     /// so its relative direction names nothing).
     #[must_use]
     pub fn is_targeted(&self) -> bool {
-        matches!(self, ModuleKind::PullerMk2 | ModuleKind::SenderMk2)
+        matches!(
+            self,
+            ModuleKind::PullerMk2 | ModuleKind::SenderMk2 | ModuleKind::Distributor
+        )
     }
 
     /// The item id this module is.
@@ -443,6 +459,7 @@ impl ModuleKind {
             ModuleKind::Extruder1 => Self::EXTRUDER1,
             ModuleKind::Extruder2 => Self::EXTRUDER2,
             ModuleKind::Detector => Self::DETECTOR,
+            ModuleKind::Distributor => Self::DISTRIBUTOR,
             ModuleKind::Registered(item) => item,
         }
     }
@@ -454,7 +471,7 @@ impl ModuleKind {
         match self {
             ModuleKind::PullerMk2 => Some(PULLER_BASE_RANGE),
             ModuleKind::SenderMk1 => Some(SENDER_BASE_RANGE),
-            ModuleKind::SenderMk2 => Some(SENDER2_BASE_RANGE),
+            ModuleKind::SenderMk2 | ModuleKind::Distributor => Some(SENDER2_BASE_RANGE),
             ModuleKind::Vacuum => Some(VACUUM_BASE_RANGE),
             ModuleKind::Extruder1 => Some(EXTRUDER1_BASE_RANGE),
             ModuleKind::Extruder2 => Some(EXTRUDER2_BASE_RANGE),
@@ -475,7 +492,7 @@ impl ModuleKind {
         match self {
             ModuleKind::PullerMk2 => Some(PULLER_MAX_RANGE),
             ModuleKind::SenderMk1 => Some(SENDER_MAX_RANGE),
-            ModuleKind::SenderMk2 => Some(SENDER2_MAX_RANGE),
+            ModuleKind::SenderMk2 | ModuleKind::Distributor => Some(SENDER2_MAX_RANGE),
             ModuleKind::Vacuum => Some(VACUUM_MAX_RANGE),
             ModuleKind::Extruder1 => Some(EXTRUDER1_MAX_RANGE),
             ModuleKind::Extruder2 => Some(EXTRUDER2_MAX_RANGE),
@@ -680,6 +697,81 @@ impl Default for Detector {
     }
 }
 
+/// `CompiledDistributorModule.DistributionStrategy`: how a Distributor Module
+/// picks this operation's target out of its list. The list is sorted
+/// nearest-first at compile, so the four strategies are four scans of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DistributionStrategy {
+    /// `ROUND_ROBIN`: advance the saved cursor, take the first target that
+    /// accepts — as evenly spread as the accepting targets allow.
+    RoundRobin,
+    /// `RANDOM`: take the index the level's random gave, accepting or not.
+    Random,
+    /// `NEAREST_FIRST`: the first accepting target (the nearest).
+    NearestFirst,
+    /// `FURTHEST_FIRST`: the last accepting target (the furthest).
+    FurthestFirst,
+}
+
+impl DistributionStrategy {
+    /// `DistributorSettings.DEFAULT`'s strategy.
+    pub const DEFAULT: Self = Self::RoundRobin;
+
+    /// The strategy the command word names (`StringRepresentable` names).
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "round_robin" => Some(Self::RoundRobin),
+            "random" => Some(Self::Random),
+            "nearest_first" => Some(Self::NearestFirst),
+            "furthest_first" => Some(Self::FurthestFirst),
+            _ => None,
+        }
+    }
+
+    /// The serialized name (`getSerializedName`).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::RoundRobin => "round_robin",
+            Self::Random => "random",
+            Self::NearestFirst => "nearest_first",
+            Self::FurthestFirst => "furthest_first",
+        }
+    }
+}
+
+/// `CompiledDistributorModule.DistributorSettings`: the strategy and the
+/// transfer direction — `FROM_ROUTER` (push, the default) or `TO_ROUTER`
+/// (pull). Upstream keeps one in the module item's `DISTRIBUTOR_SETTINGS`
+/// component; this port keeps it in the module's saved entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Distributor {
+    pub strategy: DistributionStrategy,
+    /// `TransferDirection.TO_ROUTER`: pull through the chosen target into the
+    /// buffer instead of pushing out of it.
+    pub pulling: bool,
+}
+
+impl Distributor {
+    /// `DistributorSettings.DEFAULT`: round robin, pushing.
+    pub const DEFAULT: Self = Self {
+        strategy: DistributionStrategy::DEFAULT,
+        pulling: false,
+    };
+
+    /// A setting naming its two fields.
+    pub const fn new(strategy: DistributionStrategy, pulling: bool) -> Self {
+        Self { strategy, pulling }
+    }
+}
+
+impl Default for Distributor {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// One ghost slot of an Extruder Mk2's template buffer
 /// (`Extruder2ModuleMenu.TemplateHandler`): an item id and how many copies of
 /// it the arm puts out. Upstream holds a ghost `ItemStack` in the module
@@ -785,6 +877,18 @@ pub struct Module {
     /// by every module and read only by that kind. A hole in the middle is
     /// kept: expansion stops at the first empty slot.
     template: [Option<TemplateSlot>; EXTRUDER2_TEMPLATE_SLOTS],
+    /// A Distributor Module's selected blocks (`MODULE_TARGET_LIST`), carried
+    /// by every module and read only by that kind — an Mk2's one target stays
+    /// in `target` above. Distinct (pos+face+world) and capped at
+    /// [`DISTRIBUTOR_MAX_TARGETS`], as upstream's set is.
+    targets: Vec<Target>,
+    /// `DistributorSettings`: a Distributor Module's strategy and direction,
+    /// carried by every module and read only by that kind.
+    distributor: Distributor,
+    /// `CompiledDistributorModule.nextTarget`: where the round-robin scan
+    /// starts from next operation. Upstream holds it in the compiled module
+    /// (reset on recompile); this port saves it beside the targets.
+    dist_next: usize,
 }
 
 impl Module {
@@ -800,6 +904,9 @@ impl Module {
             breaker: Break::default(),
             detector: Detector::DEFAULT,
             template: std::array::from_fn(|_| None),
+            targets: Vec::new(),
+            distributor: Distributor::DEFAULT,
+            dist_next: 0,
         }
     }
 
@@ -897,6 +1004,79 @@ impl Module {
         self
     }
 
+    /// A Distributor Module's selected blocks, in the order they were
+    /// selected; empty on every other kind, where the list is inert.
+    #[must_use]
+    pub fn targets(&self) -> &[Target] {
+        &self.targets
+    }
+
+    /// The same module saving `targets` as its selected blocks, distinct and
+    /// capped at [`DISTRIBUTOR_MAX_TARGETS`] (`ITargetedModule.getTargets`
+    /// returns a set limited to the module's maximum).
+    #[must_use]
+    pub fn with_targets(mut self, targets: Vec<Target>) -> Self {
+        self.targets = dedup_targets(targets);
+        self
+    }
+
+    /// Replace the selected blocks (the module screen's list field), distinct
+    /// and capped like [`Module::with_targets`].
+    pub fn set_targets(&mut self, targets: Vec<Target>) {
+        self.targets = dedup_targets(targets);
+    }
+
+    /// Add one selected block (a sneak-right-click upstream): false when it
+    /// is already selected or the list already holds the maximum.
+    pub fn add_target(&mut self, target: Target) -> bool {
+        if self.targets.contains(&target) || self.targets.len() >= DISTRIBUTOR_MAX_TARGETS {
+            return false;
+        }
+        self.targets.push(target);
+        true
+    }
+
+    /// Remove one selected block (sneak-right-clicking it again upstream);
+    /// true when it was selected.
+    pub fn remove_target(&mut self, target: &Target) -> bool {
+        let Some(at) = self.targets.iter().position(|held| held == target) else {
+            return false;
+        };
+        self.targets.remove(at);
+        true
+    }
+
+    /// The module's saved distributor settings (`DistributorSettings`); the
+    /// default (round robin, pushing) on a module that is not a distributor,
+    /// where they are inert.
+    #[must_use]
+    pub fn distributor(&self) -> Distributor {
+        self.distributor
+    }
+
+    /// The same module saving `distributor` as its settings.
+    #[must_use]
+    pub fn with_distributor(mut self, distributor: Distributor) -> Self {
+        self.distributor = distributor;
+        self
+    }
+
+    /// Set the saved distributor settings (the module screen's two fields).
+    pub fn set_distributor(&mut self, distributor: Distributor) {
+        self.distributor = distributor;
+    }
+
+    /// The round-robin cursor (`CompiledDistributorModule.nextTarget`).
+    #[must_use]
+    pub fn dist_next(&self) -> usize {
+        self.dist_next
+    }
+
+    /// Set the round-robin cursor for the next operation.
+    pub fn set_dist_next(&mut self, next: usize) {
+        self.dist_next = next;
+    }
+
     /// The same module with `augments` in its slots, each count cut to the limit
     /// this module gives that augment (a saved list can name more of one than it
     /// takes). An augment this port does not run is left as the save wrote it: its
@@ -982,7 +1162,7 @@ impl Module {
         match self.kind {
             ModuleKind::PullerMk2 => Some(puller_range(boost)),
             ModuleKind::SenderMk1 => Some(sender_range(boost)),
-            ModuleKind::SenderMk2 => Some(sender2_range(boost)),
+            ModuleKind::SenderMk2 | ModuleKind::Distributor => Some(sender2_range(boost)),
             ModuleKind::Vacuum => Some(vacuum_range(boost)),
             ModuleKind::Extruder1 => Some(extruder_range(boost)),
             ModuleKind::Extruder2 => Some(extruder2_range(boost)),
@@ -1052,6 +1232,21 @@ impl Target {
     pub fn at_text(&self) -> String {
         format!("{},{},{}", self.pos[0], self.pos[1], self.pos[2])
     }
+}
+
+/// A target list as upstream's set holds it: first occurrence of each block,
+/// capped at [`DISTRIBUTOR_MAX_TARGETS`] entries.
+fn dedup_targets(targets: Vec<Target>) -> Vec<Target> {
+    let mut kept: Vec<Target> = Vec::new();
+    for target in targets {
+        if kept.len() >= DISTRIBUTOR_MAX_TARGETS {
+            break;
+        }
+        if !kept.contains(&target) {
+            kept.push(target);
+        }
+    }
+    kept
 }
 
 /// A block position written as `x,y,z` — the `/modularrouters target` spelling.
@@ -1612,6 +1807,55 @@ pub fn extruder_range(boost: i32) -> i32 {
 /// It caps both the arm and the template's expansion.
 pub fn extruder2_range(boost: i32) -> i32 {
     (EXTRUDER2_BASE_RANGE + boost).clamp(1, EXTRUDER2_MAX_RANGE)
+}
+
+/// `CompiledDistributorModule.getEffectiveTarget`: the one operation's target
+/// out of a list already sorted nearest-first (`setupTargets`), and the cursor
+/// to save for the next operation.
+///
+/// `accepting[i]` is upstream's probe of target *i* for this operation's stack
+/// (`okToInsert` simulate-insert, or `okToExtract` for a pull) — the caller
+/// resolves the handlers, this rule only scans. Round robin advances the
+/// cursor *before* testing, wrapping once per step, and the first accepting
+/// target wins; that is why a fresh distributor (cursor 0) serves its second
+/// target first. Nearest/furthest take the first/last accepting entry and
+/// leave the cursor alone. Random takes `random_index` outright, accepting or
+/// not — upstream lets that operation's insert fail instead of falling
+/// through. No targets, or none accepting (outside Random): no operation.
+#[must_use]
+pub fn distributor_choice(
+    strategy: DistributionStrategy,
+    accepting: &[bool],
+    next: usize,
+    random_index: usize,
+) -> Option<(usize, usize)> {
+    let n = accepting.len();
+    if n == 0 {
+        return None;
+    }
+    match strategy {
+        DistributionStrategy::RoundRobin => {
+            let mut cursor = next % n;
+            for _ in 0..n {
+                cursor += 1;
+                if cursor >= n {
+                    cursor -= n;
+                }
+                if accepting[cursor] {
+                    return Some((cursor, cursor));
+                }
+            }
+            None
+        }
+        DistributionStrategy::Random => Some((random_index % n, next)),
+        DistributionStrategy::NearestFirst => {
+            accepting.iter().position(|&ok| ok).map(|pick| (pick, next))
+        }
+        DistributionStrategy::FurthestFirst => accepting
+            .iter()
+            .rposition(|&ok| ok)
+            .map(|pick| (pick, next)),
+    }
 }
 
 /// `TemplateHandler.toTemplate(range)`: the template buffer as the list of
@@ -4750,5 +4994,149 @@ mod tests {
         assert!(!module.add_augment(AugmentKind::Stack));
         assert!(!module.add_augment(AugmentKind::Regulator));
         assert_eq!(module.augments().used(), 0);
+    }
+
+    #[test]
+    fn a_distributor_is_a_targeted_sender_with_the_sender_mk2s_range() {
+        // `DistributorModule extends SenderModule2` (`sender2BaseRange` 24 /
+        // `sender2MaxRange` 48), with up to eight targets and a saved strategy
+        // whose default is round robin pushing (`DistributorSettings.DEFAULT`).
+        let kind = ModuleKind::of("modularrouters:distributor_module");
+        assert_eq!(kind, ModuleKind::Distributor);
+        assert!(kind.is_known());
+        assert!(kind.is_sender());
+        assert!(kind.is_targeted());
+        assert_eq!(kind.item(), "modularrouters:distributor_module");
+        assert_eq!(kind.base_range(), Some(SENDER2_BASE_RANGE));
+        assert_eq!(kind.max_range(), Some(SENDER2_MAX_RANGE));
+        let module = Module::new(kind, Relative::None, Filter::any());
+        assert_eq!(module.current_range(), Some(SENDER2_BASE_RANGE));
+        assert_eq!(module.distributor(), Distributor::DEFAULT);
+        assert_eq!(
+            Distributor::DEFAULT.strategy,
+            DistributionStrategy::RoundRobin
+        );
+        assert!(!module.distributor().pulling);
+        for (word, strategy) in [
+            ("round_robin", DistributionStrategy::RoundRobin),
+            ("random", DistributionStrategy::Random),
+            ("nearest_first", DistributionStrategy::NearestFirst),
+            ("furthest_first", DistributionStrategy::FurthestFirst),
+        ] {
+            assert_eq!(DistributionStrategy::from_name(word), Some(strategy));
+            assert_eq!(strategy.name(), word);
+        }
+        assert_eq!(DistributionStrategy::from_name("sideways"), None);
+    }
+
+    #[test]
+    fn round_robin_advances_first_and_wraps_past_a_refusing_target() {
+        // `CompiledDistributorModule.getEffectiveTarget` ROUND_ROBIN: the cursor
+        // moves before the test, so from 0 the first pick is index 1; a target
+        // that refuses the insert is passed over within the same operation.
+        let both = [true, true];
+        let first = distributor_choice(DistributionStrategy::RoundRobin, &both, 0, 0);
+        assert_eq!(first, Some((1, 1)));
+        let second = distributor_choice(DistributionStrategy::RoundRobin, &both, 1, 0);
+        assert_eq!(second, Some((0, 0)));
+        // Eight operations over two accepting chests split 4/4 (phase AB's rig).
+        let (mut next, mut counts) = (0usize, [0u32; 2]);
+        for _ in 0..8 {
+            let (pick, after) =
+                distributor_choice(DistributionStrategy::RoundRobin, &both, next, 0).unwrap();
+            counts[pick] += 1;
+            next = after;
+        }
+        assert_eq!(counts, [4, 4]);
+        // The far chest full: every operation still lands on the near one.
+        let near_only = [true, false];
+        assert_eq!(
+            distributor_choice(DistributionStrategy::RoundRobin, &near_only, 0, 0),
+            Some((0, 0))
+        );
+        assert_eq!(
+            distributor_choice(DistributionStrategy::RoundRobin, &near_only, 0, 0),
+            distributor_choice(DistributionStrategy::RoundRobin, &near_only, 0, 0)
+        );
+        // Nothing accepting, or no targets at all: no operation.
+        assert_eq!(
+            distributor_choice(DistributionStrategy::RoundRobin, &[false, false], 0, 0),
+            None
+        );
+        assert_eq!(
+            distributor_choice(DistributionStrategy::RoundRobin, &[], 0, 0),
+            None
+        );
+    }
+
+    #[test]
+    fn nearest_first_takes_the_first_accepting_and_furthest_first_the_last() {
+        // The list is sorted nearest-first at compile (`setupTargets`), so
+        // NEAREST_FIRST is the first accepting entry and FURTHEST_FIRST the last;
+        // neither moves the round-robin cursor.
+        let accepting = [false, true, true];
+        assert_eq!(
+            distributor_choice(DistributionStrategy::NearestFirst, &accepting, 2, 0),
+            Some((1, 2))
+        );
+        assert_eq!(
+            distributor_choice(DistributionStrategy::FurthestFirst, &accepting, 2, 0),
+            Some((2, 2))
+        );
+        assert_eq!(
+            distributor_choice(DistributionStrategy::NearestFirst, &[false, false], 0, 0),
+            None
+        );
+        assert_eq!(
+            distributor_choice(DistributionStrategy::FurthestFirst, &[false, false], 0, 0),
+            None
+        );
+    }
+
+    #[test]
+    fn random_takes_the_given_index_without_an_acceptance_check() {
+        // RANDOM picks one index and lets the execute fail on its own: a full
+        // target refuses this operation rather than falling through to another.
+        assert_eq!(
+            distributor_choice(DistributionStrategy::Random, &[false, false], 0, 3),
+            Some((1, 0))
+        );
+        assert_eq!(
+            distributor_choice(DistributionStrategy::Random, &[true, true], 1, 4),
+            Some((0, 1))
+        );
+        assert_eq!(
+            distributor_choice(DistributionStrategy::Random, &[], 0, 0),
+            None
+        );
+    }
+
+    #[test]
+    fn a_distributor_holds_up_to_eight_distinct_targets() {
+        // `ITargetedModule.getTargets` returns a set capped at `getMaxTargets`
+        // (8 for the distributor): a repeat selection is one target, and a
+        // ninth distinct one does not enter.
+        let at = |z: i32| Target::new([361, 100, z], 2, "minecraft:the_end");
+        let mut module = Module::new(ModuleKind::Distributor, Relative::None, Filter::any())
+            .with_targets(vec![
+                at(-5),
+                at(-5),
+                at(-6),
+                at(-7),
+                at(-8),
+                at(-9),
+                at(-10),
+                at(-11),
+                at(-12),
+                at(-13),
+            ]);
+        assert_eq!(module.targets().len(), DISTRIBUTOR_MAX_TARGETS);
+        assert!(!module.add_target(at(-5)));
+        assert!(!module.add_target(at(-14)));
+        assert!(module.remove_target(&at(-5)));
+        assert!(!module.remove_target(&at(-5)));
+        assert_eq!(module.targets().len(), DISTRIBUTOR_MAX_TARGETS - 1);
+        assert!(module.add_target(at(-5)));
+        assert_eq!(module.targets().len(), DISTRIBUTOR_MAX_TARGETS);
     }
 }
