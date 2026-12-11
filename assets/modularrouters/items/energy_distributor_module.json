@@ -1,0 +1,6 @@
+{
+  "model": {
+    "type": "minecraft:model",
+    "model": "modularrouters:item/energy_distributor_module"
+  }
+}

@@ -10,6 +10,7 @@
   "item.modularrouters.extruder_module_2": "Extruder Module Mk2",
   "item.modularrouters.detector_module": "Detector Module",
   "item.modularrouters.energy_output_module": "Energy Output Module",
+  "item.modularrouters.energy_distributor_module": "Energy Distributor Module",
   "item.modularrouters.energy_upgrade": "Energy Upgrade",
   "item.modularrouters.distributor_module": "Distributor Module",
   "item.modularrouters.player_module": "Player Module",

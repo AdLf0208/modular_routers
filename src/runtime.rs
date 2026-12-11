@@ -74,6 +74,12 @@ pub const EXTRUDER2_TEMPLATE_SLOTS: usize = 9;
 /// `DistributorModule.getMaxTargets`: a Distributor Module targets at most
 /// eight inventories, where every other targeted module takes one.
 pub const DISTRIBUTOR_MAX_TARGETS: usize = 8;
+/// `EnergyDistributorModule.getBaseRange`: the Energy Distributor's reach
+/// before Range Augments (`IRangedModule`).
+pub const ENERGY_DIST_BASE_RANGE: i32 = 8;
+/// `EnergyDistributorModule.getHardMaxRange`: the longest reach its Range
+/// Augments can give it.
+pub const ENERGY_DIST_MAX_RANGE: i32 = 48;
 /// `FlingerModule.MIN_SPEED` / `MAX_SPEED`: the speed a flinger's item leaves
 /// with, in blocks per tick (`Vec3.scale(speed)` on the unit aim vector).
 pub const FLINGER_MIN_SPEED: f32 = 0.0;
@@ -361,6 +367,10 @@ pub enum ModuleKind {
     /// `modularrouters:energy_output_module`: pushes FE from the router's
     /// energy buffer into the adjacent block its direction names.
     EnergyOutput,
+    /// `modularrouters:energy_distributor_module`: splits the router's FE
+    /// buffer over its selected blocks (or pulls an equal share of the room
+    /// from each), each target offered the same share per operation.
+    EnergyDistributor,
     /// `modularrouters:fluid_module`: moves fluid between the adjacent block
     /// its direction names and the router's tank, in the direction its saved
     /// settings say (pull by default).
@@ -386,6 +396,7 @@ impl ModuleKind {
     pub const DISTRIBUTOR: &'static str = "modularrouters:distributor_module";
     pub const PLAYER: &'static str = "modularrouters:player_module";
     pub const ENERGY_OUTPUT: &'static str = "modularrouters:energy_output_module";
+    pub const ENERGY_DISTRIBUTOR: &'static str = "modularrouters:energy_distributor_module";
     pub const FLUID: &'static str = "modularrouters:fluid_module";
 
     /// The kind an item id names: one of the modules this port runs, or a
@@ -409,6 +420,7 @@ impl ModuleKind {
             Self::DISTRIBUTOR => ModuleKind::Distributor,
             Self::PLAYER => ModuleKind::Player,
             Self::ENERGY_OUTPUT => ModuleKind::EnergyOutput,
+            Self::ENERGY_DISTRIBUTOR => ModuleKind::EnergyDistributor,
             Self::FLUID => ModuleKind::Fluid,
             other => ModuleKind::Registered(other.to_string()),
         }
@@ -435,6 +447,7 @@ impl ModuleKind {
                 | ModuleKind::Distributor
                 | ModuleKind::Player
                 | ModuleKind::EnergyOutput
+                | ModuleKind::EnergyDistributor
                 | ModuleKind::Fluid
         )
     }
@@ -457,7 +470,10 @@ impl ModuleKind {
     pub fn is_targeted(&self) -> bool {
         matches!(
             self,
-            ModuleKind::PullerMk2 | ModuleKind::SenderMk2 | ModuleKind::Distributor
+            ModuleKind::PullerMk2
+                | ModuleKind::SenderMk2
+                | ModuleKind::Distributor
+                | ModuleKind::EnergyDistributor
         )
     }
 
@@ -481,6 +497,7 @@ impl ModuleKind {
             ModuleKind::Distributor => Self::DISTRIBUTOR,
             ModuleKind::Player => Self::PLAYER,
             ModuleKind::EnergyOutput => Self::ENERGY_OUTPUT,
+            ModuleKind::EnergyDistributor => Self::ENERGY_DISTRIBUTOR,
             ModuleKind::Fluid => Self::FLUID,
             ModuleKind::Registered(item) => item,
         }
@@ -494,6 +511,7 @@ impl ModuleKind {
             ModuleKind::PullerMk2 => Some(PULLER_BASE_RANGE),
             ModuleKind::SenderMk1 => Some(SENDER_BASE_RANGE),
             ModuleKind::SenderMk2 | ModuleKind::Distributor => Some(SENDER2_BASE_RANGE),
+            ModuleKind::EnergyDistributor => Some(ENERGY_DIST_BASE_RANGE),
             ModuleKind::Vacuum => Some(VACUUM_BASE_RANGE),
             ModuleKind::Extruder1 => Some(EXTRUDER1_BASE_RANGE),
             ModuleKind::Extruder2 => Some(EXTRUDER2_BASE_RANGE),
@@ -518,6 +536,7 @@ impl ModuleKind {
             ModuleKind::PullerMk2 => Some(PULLER_MAX_RANGE),
             ModuleKind::SenderMk1 => Some(SENDER_MAX_RANGE),
             ModuleKind::SenderMk2 | ModuleKind::Distributor => Some(SENDER2_MAX_RANGE),
+            ModuleKind::EnergyDistributor => Some(ENERGY_DIST_MAX_RANGE),
             ModuleKind::Vacuum => Some(VACUUM_MAX_RANGE),
             ModuleKind::Extruder1 => Some(EXTRUDER1_MAX_RANGE),
             ModuleKind::Extruder2 => Some(EXTRUDER2_MAX_RANGE),
@@ -1479,6 +1498,7 @@ impl Module {
             ModuleKind::PullerMk2 => Some(puller_range(boost)),
             ModuleKind::SenderMk1 => Some(sender_range(boost)),
             ModuleKind::SenderMk2 | ModuleKind::Distributor => Some(sender2_range(boost)),
+            ModuleKind::EnergyDistributor => Some(energy_distributor_range(boost)),
             ModuleKind::Vacuum => Some(vacuum_range(boost)),
             ModuleKind::Extruder1 => Some(extruder_range(boost)),
             ModuleKind::Extruder2 => Some(extruder2_range(boost)),
@@ -1742,6 +1762,39 @@ impl EnergyStore {
     #[must_use]
     pub fn output_offer(&self, upgrades: u32) -> u32 {
         self.amount(upgrades).min(energy_transfer_rate(upgrades))
+    }
+
+    /// What `extractEnergy(offer, true)` would move (`EnergyStorage` caps the
+    /// offer at the transfer rate and the visible charge), without deducting.
+    #[must_use]
+    pub fn simulate_extract(&self, upgrades: u32, offer: u32) -> u32 {
+        offer
+            .min(energy_transfer_rate(upgrades))
+            .min(self.amount(upgrades))
+    }
+
+    /// One target's share of a push (`CompiledEnergyDistributorModule.sendEnergy`):
+    /// the visible charge divided once by the target count. The share itself
+    /// is not rate-capped — each target's simulate-extract caps it again — and
+    /// integer division leaves any remainder with the sender.
+    #[must_use]
+    pub fn distributor_send_offer(&self, upgrades: u32, targets: usize) -> u32 {
+        let count = u32::try_from(targets).unwrap_or(u32::MAX);
+        if count == 0 {
+            return 0;
+        }
+        self.amount(upgrades) / count
+    }
+
+    /// One target's share of a pull (`CompiledEnergyDistributorModule.pullEnergy`):
+    /// the room divided once by the target count.
+    #[must_use]
+    pub fn distributor_pull_offer(&self, upgrades: u32, targets: usize) -> u32 {
+        let count = u32::try_from(targets).unwrap_or(u32::MAX);
+        if count == 0 {
+            return 0;
+        }
+        (energy_capacity(upgrades) - self.amount(upgrades)) / count
     }
 }
 
@@ -2387,6 +2440,12 @@ pub fn sender_range(boost: i32) -> i32 {
 /// (`IRangedModule.getCurrentRange` with `sender2BaseRange`/`sender2MaxRange`).
 pub fn sender2_range(boost: i32) -> i32 {
     (SENDER2_BASE_RANGE + boost).clamp(1, SENDER2_MAX_RANGE)
+}
+
+/// An Energy Distributor's reach: `max(1, min(48, 8 + range_up − range_down))`
+/// (`IRangedModule.getCurrentRange` with its `getBaseRange`/`getHardMaxRange`).
+pub fn energy_distributor_range(boost: i32) -> i32 {
+    (ENERGY_DIST_BASE_RANGE + boost).clamp(1, ENERGY_DIST_MAX_RANGE)
 }
 
 /// A Puller Mk2's reach: `max(1, min(24, 12 + range_up − range_down))`
@@ -6027,6 +6086,77 @@ mod tests {
         );
         assert_eq!(upgrades.energy(), 64);
         assert_eq!(energy_capacity(upgrades.energy()), 3_200_000);
+    }
+
+    #[test]
+    fn an_energy_distributor_splits_its_offer_over_its_selected_targets() {
+        // `CompiledEnergyDistributorModule.sendEnergy`: `toSend` is
+        // `getEnergyStored() / targets.size()` computed once, and every target
+        // is offered that share (capped again by the extract rate when offered).
+        // `pullEnergy`: `(capacity - stored) / targets.size()`, likewise once.
+        // No stored charge and no targets offer nothing; integer division
+        // leaves the remainder with the sender.
+        let store = EnergyStore::new(6_000, 0);
+        assert_eq!(store.distributor_send_offer(3, 2), 3_000);
+        assert_eq!(store.distributor_send_offer(3, 1), 6_000);
+        assert_eq!(
+            store.distributor_send_offer(3, 0),
+            0,
+            "no targets, no offer"
+        );
+        assert_eq!(
+            EnergyStore::new(6_001, 0).distributor_send_offer(3, 2),
+            3_000,
+            "the odd FE stays behind"
+        );
+        assert_eq!(
+            EnergyStore::new(6_000, 0).distributor_send_offer(2, 2),
+            3_000,
+            "the share itself is not rate-capped; the extract is"
+        );
+        assert_eq!(store.simulate_extract(2, 3_000), 2_000, "the rate caps it");
+        assert_eq!(store.simulate_extract(3, 3_000), 3_000);
+        assert_eq!(
+            EnergyStore::new(500, 0).simulate_extract(3, 3_000),
+            500,
+            "only the charge held"
+        );
+        // Pull: room over targets — 150,000 capacity at three upgrades.
+        assert_eq!(store.distributor_pull_offer(3, 2), 72_000);
+        assert_eq!(store.distributor_pull_offer(3, 0), 0);
+        assert_eq!(
+            EnergyStore::new(150_000, 0).distributor_pull_offer(3, 2),
+            0,
+            "a full buffer pulls nothing"
+        );
+    }
+
+    #[test]
+    fn an_energy_distributor_is_a_known_targeted_ranged_kind() {
+        // `EnergyDistributorModule` implements IRangedModule (8/48) and
+        // ITargetedModule (up to eight targets); it is not a sender, so no
+        // regulation amount reads as a target floor for it.
+        let kind = ModuleKind::of(ModuleKind::ENERGY_DISTRIBUTOR);
+        assert_eq!(kind, ModuleKind::EnergyDistributor);
+        assert_eq!(kind.item(), "modularrouters:energy_distributor_module");
+        assert!(kind.is_known());
+        assert!(kind.is_targeted());
+        assert!(!kind.is_sender());
+        assert_eq!(kind.base_range(), Some(8));
+        assert_eq!(kind.max_range(), Some(48));
+        assert_eq!(ENERGY_DIST_BASE_RANGE, 8);
+        assert_eq!(ENERGY_DIST_MAX_RANGE, 48);
+        assert_eq!(energy_distributor_range(0), 8);
+        assert_eq!(energy_distributor_range(5), 13, "one Range Up is one block");
+        assert_eq!(
+            energy_distributor_range(-7),
+            1,
+            "never shorter than one block"
+        );
+        assert_eq!(energy_distributor_range(100), 48, "capped at 48");
+        let module = Module::new(kind, Relative::None, Filter::any());
+        assert_eq!(module.current_range(), Some(8));
+        assert!(module.uses_target());
     }
 
     #[test]

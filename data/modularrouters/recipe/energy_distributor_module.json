@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    "modularrouters:energy_output_module",
+    "modularrouters:distributor_module"
+  ],
+  "result": { "count": 1, "id": "modularrouters:energy_distributor_module" }
+}

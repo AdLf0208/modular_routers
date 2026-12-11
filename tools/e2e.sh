@@ -245,6 +245,7 @@ DETECTOR=modularrouters:detector_module
 DISTRIBUTOR=modularrouters:distributor_module
 PLAYER=modularrouters:player_module
 ENERGY_OUTPUT=modularrouters:energy_output_module
+ENERGY_DISTRIBUTOR=modularrouters:energy_distributor_module
 ENERGY_UPGRADE=modularrouters:energy_upgrade
 FLUID_MODULE=modularrouters:fluid_module
 FLUID_UPGRADE=modularrouters:fluid_upgrade
@@ -541,6 +542,20 @@ arena() {
     [ "$aeloaded" = true ] || fail "the fluid rigs' chunks never loaded"
     ctl command "execute in minecraft:the_end run fill 421 99 -20 440 99 16 minecraft:stone"
     ctl command "execute in minecraft:the_end run fill 421 100 -20 440 108 16 minecraft:air"
+    # The Energy Distributor rigs stand east again, three apart: a sender and
+    # its selected receivers in its own column.
+    ctl command "execute in minecraft:the_end run tp @s 450.5 100 3.5"
+    local afloaded=false
+    for _ in $(seq 1 120); do
+        ctl wait 5
+        if [ "$(ctl block 460 99 0 | jq -r '.loaded // false')" = true ]; then
+            afloaded=true
+            break
+        fi
+    done
+    [ "$afloaded" = true ] || fail "the energy distributor rigs' chunks never loaded"
+    ctl command "execute in minecraft:the_end run fill 441 99 -20 460 99 16 minecraft:stone"
+    ctl command "execute in minecraft:the_end run fill 441 100 -20 460 108 16 minecraft:air"
     ctl command "execute in minecraft:the_end run tp @s 0.5 100 3.5"
     ctl command "execute in minecraft:the_end run kill @e[type=!player]"
     ctl wait 20
@@ -3047,6 +3062,142 @@ fi
 ctl command "execute in minecraft:the_end run tp @s 0.5 100 3.5" >/dev/null
 ctl wait 40 >/dev/null
 
+
+echo "== AF: the Energy Distributor — FE split over the selected receivers =="
+# `CompiledEnergyDistributorModule` offers every selected target the same
+# share each operation — `stored / targets` pushing, `(capacity - stored) /
+# targets` pulling, computed once — capped by both buffers' transfer rate.
+# Four rigs at x = 440…449, three apart (senders facing north), every router
+# with three Energy Upgrades (150,000 FE capacity, 3,000 FE per operation):
+#   440  distributor with two sneak-selected receivers (-4, -8), 6,000 FE
+#        seeded -> each selected receiver gains 3,000, the sender reads 0,
+#        and the unselected router at z=3 (in reach, never selected) stays 0
+#   443  distributor installed with NO target selected, 6,000 seeded ->
+#        its charge and its neighbour both stay put (the differential)
+#   446  the same seeded sender with NO module installed -> keeps 6,000,
+#        its neighbour stays 0 (the module-less differential)
+#   449  distributor set to pull over two selected sources seeded 6,000
+#        each -> the sender gains both sources' full 12,000, sources read 0
+ctl command "execute in minecraft:the_end run tp @s 450.5 100 2.5" >/dev/null
+afloaded=false
+for _ in $(seq 1 120); do
+    ctl wait 5
+    if [ "$(ctl block 440 99 -8 | jq -r '.loaded // false')" = true ] \
+        && [ "$(ctl block 449 99 0 | jq -r '.loaded // false')" = true ]; then
+        afloaded=true
+        break
+    fi
+done
+[ "$afloaded" = true ] || fail "the energy distributor rigs' chunks never loaded in phase AF"
+for x in 440 443 446 449; do block_at "$x" 0 "$ROUTER[facing=north]"; done
+block_at 440 -4 "$ROUTER[facing=north]"
+block_at 440 -8 "$ROUTER[facing=north]"
+block_at 440 3 "$ROUTER[facing=north]"
+block_at 443 -5 "$ROUTER[facing=north]"
+block_at 446 -5 "$ROUTER[facing=north]"
+block_at 449 -5 "$ROUTER[facing=north]"
+block_at 449 -7 "$ROUTER[facing=north]"
+ctl wait 6
+for x in 440 443 446 449; do
+    [ "$(state "$x" 99 0)" = "minecraft:stone" ] \
+        || fail "the energy distributor rig at $x,100,0 has no floor: $(state "$x" 99 0)"
+done
+# Three Energy Upgrades on every rig router (the same slot, counted thrice):
+# capacity 150,000 FE and a 3,000 FE transfer rate, so one push operation
+# moves a full 3,000 FE share.
+for spec in "440 0" "440 -4" "440 -8" "440 3" "443 0" "443 -5" "446 0" "446 -5" "449 0" "449 -5" "449 -7"; do
+    set -- $spec
+    for _ in 1 2 3; do
+        say "modularrouters upgrade $1 100 $2 add energy"
+        expect_chat "Modular Router: installed $ENERGY_UPGRADE (1 of 5 upgrade slots used)"
+    done
+done
+# AF1's receivers are selected the jar's way: sneak-right-click each receiver
+# router with the energy distributor in hand (its energy capability is the
+# valid-target test), then install by right-clicking the sender.
+ctl command "gamemode creative @s" >/dev/null
+ctl command "clear @s" >/dev/null
+ctl give "$ENERGY_DISTRIBUTOR" 1 >/dev/null || fail "give $ENERGY_DISTRIBUTOR failed (is the energy distributor in this package?)"
+ctl wait 4
+held=$(ctl inventory | jq -r --arg i "$ENERGY_DISTRIBUTOR" '.counts[$i] // 0')
+[ "$held" -ge 1 ] || fail "$ENERGY_DISTRIBUTOR is not in the inventory after give ($held)"
+sneak_click_receiver() { # sneak_click_receiver X Z — sneak-right-click the receiver at X,100,Z
+    ctl tp "$1.5" 100 "$(($2 + 2)).5" >/dev/null
+    ctl look-at-block "$1" 100 "$2" up >/dev/null
+    ctl select "$ENERGY_DISTRIBUTOR" >/dev/null || fail "no energy distributor in the hotbar"
+    ctl wait 3
+    ctl key shift down >/dev/null
+    ctl wait 2 >/dev/null
+    ctl interact "$1" 100 "$2" up >/dev/null || fail "the sneak right-click on $1,100,$2 failed"
+    ctl key shift up >/dev/null
+    ctl wait 4
+}
+sneak_click_receiver 440 -4
+expect_chat "Modular Router: distributor targets updated"
+sneak_click_receiver 440 -8
+expect_chat "Modular Router: distributor targets updated"
+screen=$(ctl screen | jq -r '.screen // "unknown"')
+[ "$screen" = "playing" ] || fail "the sneak right-click opened '$screen': the receiver took the click, not the module"
+ctl tp 440.5 100 2.5 >/dev/null
+ctl look-at-block 440 100 0 south >/dev/null
+ctl wait 3
+ctl interact 440 100 0 south >/dev/null || fail "the right-click that installs the energy distributor failed"
+ctl wait 4
+expect_info 440 100 0 "module 0 at 440,100,0: $ENERGY_DISTRIBUTOR dir=none target=none range=8 targets=440,100,-4|440,100,-8 push"
+# The other rigs are installed and configured by command while every buffer
+# is still empty, so none of them moves its evidence early.
+say "modularrouters install 443 100 0 0 $ENERGY_DISTRIBUTOR"
+expect_chat "Modular Router: $ENERGY_DISTRIBUTOR in slot 0"
+expect_info 443 100 0 "module 0 at 443,100,0: $ENERGY_DISTRIBUTOR dir=none target=none range=8 targets=none push"
+say "modularrouters install 449 100 0 0 $ENERGY_DISTRIBUTOR"
+expect_chat "Modular Router: $ENERGY_DISTRIBUTOR in slot 0"
+say "modularrouters target 449 100 0 0 449,100,-5"
+expect_chat "Modular Router: slot 0 targets 1 inventories (added 449,100,-5)"
+say "modularrouters target 449 100 0 0 449,100,-7"
+expect_chat "Modular Router: slot 0 targets 2 inventories (added 449,100,-7)"
+say "modularrouters distributor 449 100 0 0 round_robin pull"
+expect_chat "Modular Router: slot 0 distributes round_robin pull"
+expect_info 449 100 0 "module 0 at 449,100,0: $ENERGY_DISTRIBUTOR dir=none target=none range=8 targets=449,100,-5|449,100,-7 pull"
+ctl command "clear @s" >/dev/null
+# 6,000 FE into each push rig's buffer and each pull source. The movers'
+# before-reads are echoed, not asserted (their first operation can fire
+# inside the wait, phase AB's pattern); the differentials never move, so
+# theirs are asserted exact.
+for x in 440 443 446; do
+    ctl command "data merge block $x 100 0 {energy:6000}" >/dev/null
+done
+ctl command 'data merge block 449 100 -5 {energy:6000}' >/dev/null
+ctl command 'data merge block 449 100 -7 {energy:6000}' >/dev/null
+ctl wait 4
+echo "  AF before the window: sender $(energy_of 440 0), selected $(energy_of 440 -4), no-target $(energy_of 443 0), module-less $(energy_of 446 0)"
+[ "$(energy_of 443 0)" = "6000/150000" ] || fail "AF the no-target distributor does not read its seeded 6000/150000 FE before the window"
+[ "$(energy_of 446 0)" = "6000/150000" ] || fail "AF the module-less sender does not read its seeded 6000/150000 FE before the window"
+# 200 ticks is ten operations; the push needs one and the pull two.
+ctl wait 200 >/dev/null
+s_after=$(energy_of 440 0); r1_after=$(energy_of 440 -4); r2_after=$(energy_of 440 -8); r3_after=$(energy_of 440 3)
+d_after=$(energy_of 443 0); d_recv=$(energy_of 443 -5)
+m_after=$(energy_of 446 0); m_recv=$(energy_of 446 -5)
+p_after=$(energy_of 449 0); p1_after=$(energy_of 449 -5); p2_after=$(energy_of 449 -7)
+echo "  AF after ten operations: sender $s_after, selected $r1_after and $r2_after, unselected $r3_after, no-target $d_after / neighbour $d_recv, module-less $m_after / neighbour $m_recv, pull sender $p_after from $p1_after and $p2_after"
+if [ "$SELFTEST" = energy_distributor ]; then
+    [ "$r1_after" != "3000/150000" ] \
+        || fail "SELFTEST: the near receiver holds 3000/150000 FE, so the check is alive"
+fi
+[ "$r1_after" = "3000/150000" ] || fail "AF the near selected receiver gained $r1_after, not 3000/150000 FE"
+[ "$r2_after" = "3000/150000" ] || fail "AF the far selected receiver gained $r2_after, not 3000/150000 FE"
+[ "$s_after" = "0/150000" ] || fail "AF the distributor kept $s_after, not 0/150000 FE"
+[ "$r3_after" = "0/150000" ] || fail "AF the unselected in-range router gained $r3_after, not 0/150000 FE"
+[ "$d_after" = "6000/150000" ] || fail "AF the target-less distributor moved charge to $d_after"
+[ "$d_recv" = "0/150000" ] || fail "AF the target-less distributor's neighbour gained $d_recv"
+[ "$m_after" = "6000/150000" ] || fail "AF the module-less sender moved charge to $m_after"
+[ "$m_recv" = "0/150000" ] || fail "AF the module-less sender's neighbour gained $m_recv"
+[ "$p_after" = "12000/150000" ] || fail "AF the pulling distributor gained $p_after, not 12000/150000 FE"
+[ "$p1_after" = "0/150000" ] || fail "AF the near pull source kept $p1_after, not 0/150000 FE"
+[ "$p2_after" = "0/150000" ] || fail "AF the far pull source kept $p2_after, not 0/150000 FE"
+ctl command "execute in minecraft:the_end run tp @s 0.5 100 3.5" >/dev/null
+ctl wait 40 >/dev/null
+
+
 echo "== I: one package — the .hmod carries the code and the content =="
 python3 - "$HMOD" "$PORT/src/runtime.rs" <<'PY'
 import hashlib
@@ -3245,7 +3396,7 @@ ctl wait 4
 sample_steps 2 5 minecraft:stone 2 12
 [ "$STEPS" -ge 3 ] || fail "the upgraded router stopped moving two items after a relaunch"
 
-echo "== J1: the thirty-three carried recipes craft in a real crafting table =="
+echo "== J1: the thirty-four carried recipes craft in a real crafting table =="
 # A carried recipe whose ingredient is in the 1.21.1 object form
 # (`{"item": "..."}`) is rejected by the 26.3 parser at load, so the recipe is
 # dead data. The server names it once, at startup: print those lines as the
@@ -3383,4 +3534,4 @@ say "modularrouters remove 8 100 4 0"
 expect_chat "Modular Router: removed example:foreign_module"
 expect_info 8 100 4 "1 of 9 module(s)"
 
-echo "PASS: a router with a Puller Mk1 and a Sender Mk1 moved 6 stone from one chest to another exactly one item per 20-tick operation with active=true, a placed router faced its placer, a right-click installed a module, the modules survived a relaunch, and a puller with no sender / a filter that refuses / a wall in the way moved nothing; a Stack upgrade installed by right-click doubled the items per operation to exactly two against an un-upgraded router beside it, a Speed upgrade moved the interval 20 -> 18 -> 12 ticks and the 12-tick router delivered about twice the plain one in a 360-tick window, removing an upgrade handed it back and returned the interval, five full slots clamped to the 2-tick floor and refused a sixth, an upgrade the tag names but this build does not run was refused, and the upgrades survived a relaunch; the nine module recipes, the two Puller Mk2 and two Sender Mk2 recipes, the three upgrade recipes and the seven augment recipes craft their declared id and count in a real table with the grid emptied (or the recipe's vanilla bucket remainder left) and the distinctive ingredient consumed, wrong-ingredient controls craft nothing, all twenty-three item ids read back from the inventory, an unknown id is refused, the router's loot table drops it, one .hmod carries the code and the content, and a module id this port does not implement (minecraft:stick, registered by the harness pack, and example:foreign_module written into the block entity) installs by command and by right-click, reads back by /modularrouters info, keeps its direction, survives a save and relaunch and is removed, while dirt and the blank module are still refused; the Puller Mk2's target is selected by a sneak right-click with the module in hand (the chest does not open), the installed module names it in /modularrouters info, and it pulls exactly one item per operation from ten blocks away while an unselected Mk2, a target thirteen blocks out and a Mk1 at the same distance all leave the buffer empty, a direction it is given does not change the block it pulls from, and the target survives a relaunch; the Range Augments are *module* augments in four slots, one block of reach each: a Mk2 whose target is fourteen blocks out moves nothing at range=12 and exactly one item per operation once four Range Up augments (installed by sneak right-click) take it to 16, one Range Down augment on a twelve-block target stops the pull at range=11 and comes back to the inventory when removed, a Sender Mk1's twelve-block scan starts delivering at range=16 with eight Range Up augments, a Range augment is refused on a module that is not ranged, a saved slot of fifteen reads as twelve (range=24, the hard maximum) and a fifth slot is cut, and the augments survive a relaunch; the Stack Augment is the augment whose number overrides the router rather than adding to it: a Mk1 whose router holds one Stack Upgrade (2 item(s) per operation) and whose module holds two Stack Augments moves exactly four per operation, not eight, the identical module with no upgrade at all moves four as well while the plain Mk1 beside them moves one, six augments in one slot read items=64 and fill the one-slot buffer with a whole stack in one operation, a seventh is refused at the slot's limit, and the count survives a relaunch; the Regulator Augment makes a pull leave the module's saved amount in the source — a Mk1 pulling from twelve stone with the amount at 3 stops with nine in its buffer and three still in the chest, the identical rig with no augment empties the chest into its buffer, the amount is refused on a module without the augment, and a source of exactly three is never touched; the Void Module destroys the router's own buffer down to its saved amount — eight stone written into its buffer are gone, the same module with a Regulator Augment and an amount of 3 stops with three left, a Sender Mk1 with no target beside it keeps all eight (the differential), and a Void whose whitelist omits the item touches nothing, while its recipe crafts in a real table and leaves the lava bucket's bucket in the grid; the Sender Mk2 is a targeted ranged sender — eight stone in a router's buffer reach a chest ten blocks out that was selected with a sneak right-click (chest 8, buffer 0), an identical Mk2 with no target keeps all eight although a chest sits ten blocks along its facing, a target 25 blocks out moves nothing at range=24 and exactly one item per operation once one Range Up augment takes it to 25, and no line of sight is needed anywhere in it; and a Sender's Regulator Augment is its target's floor rather than its source's — a Mk1 sending into a chest of six with an amount of ten adds exactly four and stops (chest 10, buffer 4), the identical Mk1 with no augment empties all eight into it (14/0, the differential), a chest already holding the amount takes nothing (10/8, the boundary), a Sender Mk2 with the same amount and a selected chest does the same (10/4), and re-setting the amount answers that it is already set; and the Dropper Module throws the filtered buffer stack into the block in its direction with no velocity — eight stone written into a dropper's buffer are eight stone on the floor of the block north of it with the buffer empty, a Void Module beside it destroys its eight and puts none on the ground (the differential), a dropper whose whitelist names dirt throws nothing (8 still in the buffer, 0 on the ground), a dropper with a Regulator Augment at 3 keeps three and throws five, and its recipe crafts in a real table; and the Vacuum Module fills the router's buffer from the dropped items in a box six blocks in every direction around it — eight stone summoned at the edge of that reach are eight in the buffer with none left on the ground, the same rig with a whitelist naming dirt collects none of the eight, an identical vacuum one block past the reach collects none, a vacuum whose buffer already holds eight dirt collects none of the stone (the buffer's own item decides what it collects), a vacuum with a Regulator Augment at 3 stops at three and leaves five, and a vacuum whose buffer is already full takes nothing from the sixty-four stone in its reach (it resolves no dropped item at all), and its recipe crafts in a real table; and the Flinger Module is the Dropper Module with a velocity — eight stone in a flinger's buffer with dir=front on an east-facing router at speed 1 land as eight stone past the adjacent block with the buffer empty, the identical flinger at speed 0 leaves them in the adjacent block exactly as a dropper does (the speed), a dir=up flinger throws them above the router with none east (the base pitch of 90 degrees), a pitch 90 throw on a horizontal aim puts them straight up and back into the adjacent block, a yaw 60 throw lands them north of the row, a flinger whose whitelist names dirt throws nothing, and its recipe crafts in a real table; and the Placer Module puts one buffered item back into the world as a block in the block its direction names — eight stone in a placer's buffer with dir=front on a north-facing router become one stone block at 201,100,-1 at exactly one item per placement (seven left in the buffer, and the occupied block refuses every later operation), nothing is taken from a pre-filled destination (buffer 8), dir=none places nothing (buffer 8), a stick places nothing (no block form, buffer 8), a whitelist naming dirt places nothing (buffer 8), the Stack Augment is refused on the module itself and it still takes one per placement, a dir=up placer places above the router with none north, a Regulator Augment at 3 refuses a buffer of exactly three and places one of four, and its recipe crafts in a real table; and the Breaker Module breaks the block in its direction with its saved pickaxe and sends the passing drops into the buffer — iron on stone reads air and one cobblestone in the buffer, a dirt whitelist leaves the stone, glass breaks for no drops, a buffer already at the Regulator amount breaks nothing, MatchType BLOCK and ITEM reverse each other on the same stone, a stone-tier stick refuses diamond ore while iron takes one diamond, and dir=none breaks nothing; its recipe crafts in a real table; and the Extruder Module Mk1 is that pair joined into one redstone-driven arm — a powered router with one buffered stone puts a stone block into the air at 281,100,-1 and leaves its buffer empty, an unpowered rig and a dirt whitelist move nothing, a stone-tier stick refuses diamond ore at distance 1 while an iron pickaxe takes one diamond, dir=none moves nothing, and removing the signal withdraws the block to air with one cobblestone back in the buffer; its recipe crafts in a real table; and the Detector Module emits from the router block while its buffer passes its filter — a lamp on the output face of a north-facing router with eight stone buffered lights at the default strength, a wire pair beyond it reads exactly 15 then 14, a dirt whitelist and an empty buffer leave their lamps dark, and a strong 7 conducts through a stone block to read exactly 7 on the wire beyond it; its recipe crafts in a real table; and the Extruder Module Mk2 puts out camouflaged template frames from its ghost template instead of the buffer — a powered router with one stone in its template puts a template frame at 341,100,-1 camouflaged as stone (read back with /data get block) with its buffer empty, the chest behind the frame still holding eight and the template unchanged, a dirt template camouflages dirt, an unpowered rig and a dir=none rig put out nothing, a stick spacer steps over to a stone frame one further out, and removing the signal takes the frame back; its recipe crafts in a real table; and the Distributor Module splits a buffered stack over its selected list by its saved strategy — eight stone round robin over two sneak-selected chests land four and four with the buffer empty, the single-target Sender Mk2 beside it puts all eight in its own chest, nearest-first fills the near chest with all eight, a distributor with no target keeps its eight, and a pulling distributor round robins eight out of two sources into its buffer (four left in each); its shaped recipe crafts in a real table; and the Player Module moves items between the buffer and its saved owner's live inventory — eight stone in the owner's inventory pull into the buffer (buffer 8, inventory 0), a non-owner saved identity and a reversed module with an empty buffer move nothing; its shaped recipe crafts in a real table; and the Energy Output Module pushes a seeded router's FE into its neighbour at the Energy Upgrades' transfer rate (6000/100000 FE on the receiver and 0/100000 on the pusher after enough operations), while the identical rig with no module installed keeps its 6000 FE and its neighbour stays at 0; the energy output and energy upgrade recipes craft in a real table; and the Fluid Module Mk1 pulls a seeded neighbour cauldron's bucket of water into the router's tank (minecraft:water 1000/1000 read back by /modularrouters info) and pushes its seeded tank out into an empty cauldron (water_cauldron level 3), while the identical module-less rig keeps its seeded 500 mB and its cauldron stays full; the fluid module and fluid upgrade recipes craft in a real table"
+echo "PASS: a router with a Puller Mk1 and a Sender Mk1 moved 6 stone from one chest to another exactly one item per 20-tick operation with active=true, a placed router faced its placer, a right-click installed a module, the modules survived a relaunch, and a puller with no sender / a filter that refuses / a wall in the way moved nothing; a Stack upgrade installed by right-click doubled the items per operation to exactly two against an un-upgraded router beside it, a Speed upgrade moved the interval 20 -> 18 -> 12 ticks and the 12-tick router delivered about twice the plain one in a 360-tick window, removing an upgrade handed it back and returned the interval, five full slots clamped to the 2-tick floor and refused a sixth, an upgrade the tag names but this build does not run was refused, and the upgrades survived a relaunch; the nine module recipes, the two Puller Mk2 and two Sender Mk2 recipes, the three upgrade recipes and the seven augment recipes craft their declared id and count in a real table with the grid emptied (or the recipe's vanilla bucket remainder left) and the distinctive ingredient consumed, wrong-ingredient controls craft nothing, all twenty-three item ids read back from the inventory, an unknown id is refused, the router's loot table drops it, one .hmod carries the code and the content, and a module id this port does not implement (minecraft:stick, registered by the harness pack, and example:foreign_module written into the block entity) installs by command and by right-click, reads back by /modularrouters info, keeps its direction, survives a save and relaunch and is removed, while dirt and the blank module are still refused; the Puller Mk2's target is selected by a sneak right-click with the module in hand (the chest does not open), the installed module names it in /modularrouters info, and it pulls exactly one item per operation from ten blocks away while an unselected Mk2, a target thirteen blocks out and a Mk1 at the same distance all leave the buffer empty, a direction it is given does not change the block it pulls from, and the target survives a relaunch; the Range Augments are *module* augments in four slots, one block of reach each: a Mk2 whose target is fourteen blocks out moves nothing at range=12 and exactly one item per operation once four Range Up augments (installed by sneak right-click) take it to 16, one Range Down augment on a twelve-block target stops the pull at range=11 and comes back to the inventory when removed, a Sender Mk1's twelve-block scan starts delivering at range=16 with eight Range Up augments, a Range augment is refused on a module that is not ranged, a saved slot of fifteen reads as twelve (range=24, the hard maximum) and a fifth slot is cut, and the augments survive a relaunch; the Stack Augment is the augment whose number overrides the router rather than adding to it: a Mk1 whose router holds one Stack Upgrade (2 item(s) per operation) and whose module holds two Stack Augments moves exactly four per operation, not eight, the identical module with no upgrade at all moves four as well while the plain Mk1 beside them moves one, six augments in one slot read items=64 and fill the one-slot buffer with a whole stack in one operation, a seventh is refused at the slot's limit, and the count survives a relaunch; the Regulator Augment makes a pull leave the module's saved amount in the source — a Mk1 pulling from twelve stone with the amount at 3 stops with nine in its buffer and three still in the chest, the identical rig with no augment empties the chest into its buffer, the amount is refused on a module without the augment, and a source of exactly three is never touched; the Void Module destroys the router's own buffer down to its saved amount — eight stone written into its buffer are gone, the same module with a Regulator Augment and an amount of 3 stops with three left, a Sender Mk1 with no target beside it keeps all eight (the differential), and a Void whose whitelist omits the item touches nothing, while its recipe crafts in a real table and leaves the lava bucket's bucket in the grid; the Sender Mk2 is a targeted ranged sender — eight stone in a router's buffer reach a chest ten blocks out that was selected with a sneak right-click (chest 8, buffer 0), an identical Mk2 with no target keeps all eight although a chest sits ten blocks along its facing, a target 25 blocks out moves nothing at range=24 and exactly one item per operation once one Range Up augment takes it to 25, and no line of sight is needed anywhere in it; and a Sender's Regulator Augment is its target's floor rather than its source's — a Mk1 sending into a chest of six with an amount of ten adds exactly four and stops (chest 10, buffer 4), the identical Mk1 with no augment empties all eight into it (14/0, the differential), a chest already holding the amount takes nothing (10/8, the boundary), a Sender Mk2 with the same amount and a selected chest does the same (10/4), and re-setting the amount answers that it is already set; and the Dropper Module throws the filtered buffer stack into the block in its direction with no velocity — eight stone written into a dropper's buffer are eight stone on the floor of the block north of it with the buffer empty, a Void Module beside it destroys its eight and puts none on the ground (the differential), a dropper whose whitelist names dirt throws nothing (8 still in the buffer, 0 on the ground), a dropper with a Regulator Augment at 3 keeps three and throws five, and its recipe crafts in a real table; and the Vacuum Module fills the router's buffer from the dropped items in a box six blocks in every direction around it — eight stone summoned at the edge of that reach are eight in the buffer with none left on the ground, the same rig with a whitelist naming dirt collects none of the eight, an identical vacuum one block past the reach collects none, a vacuum whose buffer already holds eight dirt collects none of the stone (the buffer's own item decides what it collects), a vacuum with a Regulator Augment at 3 stops at three and leaves five, and a vacuum whose buffer is already full takes nothing from the sixty-four stone in its reach (it resolves no dropped item at all), and its recipe crafts in a real table; and the Flinger Module is the Dropper Module with a velocity — eight stone in a flinger's buffer with dir=front on an east-facing router at speed 1 land as eight stone past the adjacent block with the buffer empty, the identical flinger at speed 0 leaves them in the adjacent block exactly as a dropper does (the speed), a dir=up flinger throws them above the router with none east (the base pitch of 90 degrees), a pitch 90 throw on a horizontal aim puts them straight up and back into the adjacent block, a yaw 60 throw lands them north of the row, a flinger whose whitelist names dirt throws nothing, and its recipe crafts in a real table; and the Placer Module puts one buffered item back into the world as a block in the block its direction names — eight stone in a placer's buffer with dir=front on a north-facing router become one stone block at 201,100,-1 at exactly one item per placement (seven left in the buffer, and the occupied block refuses every later operation), nothing is taken from a pre-filled destination (buffer 8), dir=none places nothing (buffer 8), a stick places nothing (no block form, buffer 8), a whitelist naming dirt places nothing (buffer 8), the Stack Augment is refused on the module itself and it still takes one per placement, a dir=up placer places above the router with none north, a Regulator Augment at 3 refuses a buffer of exactly three and places one of four, and its recipe crafts in a real table; and the Breaker Module breaks the block in its direction with its saved pickaxe and sends the passing drops into the buffer — iron on stone reads air and one cobblestone in the buffer, a dirt whitelist leaves the stone, glass breaks for no drops, a buffer already at the Regulator amount breaks nothing, MatchType BLOCK and ITEM reverse each other on the same stone, a stone-tier stick refuses diamond ore while iron takes one diamond, and dir=none breaks nothing; its recipe crafts in a real table; and the Extruder Module Mk1 is that pair joined into one redstone-driven arm — a powered router with one buffered stone puts a stone block into the air at 281,100,-1 and leaves its buffer empty, an unpowered rig and a dirt whitelist move nothing, a stone-tier stick refuses diamond ore at distance 1 while an iron pickaxe takes one diamond, dir=none moves nothing, and removing the signal withdraws the block to air with one cobblestone back in the buffer; its recipe crafts in a real table; and the Detector Module emits from the router block while its buffer passes its filter — a lamp on the output face of a north-facing router with eight stone buffered lights at the default strength, a wire pair beyond it reads exactly 15 then 14, a dirt whitelist and an empty buffer leave their lamps dark, and a strong 7 conducts through a stone block to read exactly 7 on the wire beyond it; its recipe crafts in a real table; and the Extruder Module Mk2 puts out camouflaged template frames from its ghost template instead of the buffer — a powered router with one stone in its template puts a template frame at 341,100,-1 camouflaged as stone (read back with /data get block) with its buffer empty, the chest behind the frame still holding eight and the template unchanged, a dirt template camouflages dirt, an unpowered rig and a dir=none rig put out nothing, a stick spacer steps over to a stone frame one further out, and removing the signal takes the frame back; its recipe crafts in a real table; and the Distributor Module splits a buffered stack over its selected list by its saved strategy — eight stone round robin over two sneak-selected chests land four and four with the buffer empty, the single-target Sender Mk2 beside it puts all eight in its own chest, nearest-first fills the near chest with all eight, a distributor with no target keeps its eight, and a pulling distributor round robins eight out of two sources into its buffer (four left in each); its shaped recipe crafts in a real table; and the Player Module moves items between the buffer and its saved owner's live inventory — eight stone in the owner's inventory pull into the buffer (buffer 8, inventory 0), a non-owner saved identity and a reversed module with an empty buffer move nothing; its shaped recipe crafts in a real table; and the Energy Output Module pushes a seeded router's FE into its neighbour at the Energy Upgrades' transfer rate (6000/100000 FE on the receiver and 0/100000 on the pusher after enough operations), while the identical rig with no module installed keeps its 6000 FE and its neighbour stays at 0; the energy output and energy upgrade recipes craft in a real table; and the Fluid Module Mk1 pulls a seeded neighbour cauldron's bucket of water into the router's tank (minecraft:water 1000/1000 read back by /modularrouters info) and pushes its seeded tank out into an empty cauldron (water_cauldron level 3), while the identical module-less rig keeps its seeded 500 mB and its cauldron stays full; the fluid module and fluid upgrade recipes craft in a real table, and the Energy Distributor splits a seeded router's 6000 FE over its two sneak-selected receivers (3000/150000 FE on each, 0/150000 on the sender and on an unselected in-range router) and pulls both selected sources dry into its buffer (12000/150000 FE), while a target-less distributor and a module-less rig beside them keep their seeded 6000 FE and their neighbours stay at 0; its recipe crafts in a real table"

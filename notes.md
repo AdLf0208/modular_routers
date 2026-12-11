@@ -3,10 +3,10 @@
 Class **content**, tier **machines**, core, priority P0.
 Ported from **Modular Routers** `modularrouters` 13.2.7+mc1.21.1
 (<https://github.com/desht/ModularRouters>, **MIT**, rank 0), Minecraft Java
-1.21.1 NeoForge. Status: `ported-partial` — twenty-three slices, gaps recorded below.
+1.21.1 NeoForge. Status: `ported-partial` — twenty-five slices, gaps recorded below.
 
 **Format since 2026-11-18: the Horizon SDK package** (`horizon-mod.toml` with `api = "0.2"`, one
-`src/lib.rs` `impl Hooks`, content at the package root), version **0.2.24** — 0.2.0 was the SDK
+`src/lib.rs` `impl Hooks`, content at the package root), version **0.2.25** — 0.2.0 was the SDK
 migration that superseded the closed `.hnmod` submission **PR #870**, 0.2.1 the review fixes, 0.2.2
 the recipe/loot repair of 2026-11-21, 0.2.3 the registered-module path of 2026-11-21, 0.2.4 the
 Speed/Stack upgrade items with the router's five upgrade slots, 0.2.5 the ranged Puller Mk2
@@ -23,7 +23,9 @@ re-cut at pin `11cd443` with `sender_module_3` re-measured and still
 (2026-12-11, slice 22 below), 0.2.23 the Energy family — the router's FE buffer, the
 Energy Upgrade and the Energy Output Module (2026-12-11, slice 23 below), 0.2.24 the
 Fluid Module Mk1 — the router's saved tank, the Fluid Transfer Upgrade and the
-neighbour fluid exchange (2026-12-11, slice 24 below). Pin: SDK
+neighbour fluid exchange (2026-12-11, slice 24 below), 0.2.25 the Energy
+Distributor Module — the FE buffer split over its selected receivers
+(2026-12-11, slice 25 below). Pin: SDK
 nightly `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, horizon-mixins
 `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, game 26.3 (0.2.17 and earlier named
 `0a875da91dbbfdcb7ba8c42c11341aa229af51a`, retired: its assets answer 404; the package
@@ -2812,7 +2814,8 @@ Every family the jar carries, against what this port does with it. `tested` name
 | **Distributor Module (a Sender/Puller Mk2 over a list of up to eight selected inventories, targets sorted nearest-first and picked by the saved strategy — round robin by default, pushing; pulling is the settings' other direction)** | **tested** | E2E AB — two sneak-selected chests (toggle off/on included) with eight stone buffered split **4/4** at the default round robin with the buffer **empty** (parsed `ctl container` counts); a single-target **Sender Mk2** beside it puts all **8** in its own chest (the differential); **nearest_first** fills the near chest with **8** and the far with **0**; a distributor with **no target** keeps all **8**; a **pulling** round-robin distributor takes **8** into its buffer leaving **4** in each source; readout names `targets=… strategy=… push|pull`, and its shaped recipe (blank + three Sender Mk2s) crafts in a real table with a stick control empty. `runtime::tests` cover the kind/range, `distributor_choice` (cursor advance-first + wrap + skip a refusing target, nearest, furthest, random unchecked, empty), and the distinct-capped-8 list; `support::tests` the readout and the save round trip (targets beside `Target`, strategy, pulling, cursor) |
 | **Player Module (buffer <-> its saved owner's live inventory section; `PlayerSettings` direction/section, default TO_ROUTER/main)** | **tested** | E2E AC — the owner's inventory holding 8 stone pulls to buffer **8** with inventory **0** (parsed `ctl inventory` before/after); a saved owner UUID with no live player moves **nothing** (buffer 0, inventory keeps 8 — upstream's offline rule); a FROM_ROUTER module with an empty buffer moves nothing; readout names `player=to_router/main owner=<uuid>`; its shaped recipe crafts in a real table (sender_module_2 for the blocked sender_module_3, the recorded deviation). FROM_ROUTER into the other sections and the sneak-use owner binding ride the same machinery/bind (see slice 22 deviations); `runtime::tests` cover the kind, settings/sections, the insert plan and the UUID text; `support::tests` the readout and the save round trip |
 | **Energy Output Module + the router's FE buffer (per-router `energy`/`energy_excess` store, the `ENERGY` block capability, 50,000 FE capacity and 1,000 FE/router tick per Energy Upgrade; buffer → the adjacent block in its direction)** | **tested** | E2E AD — a seeded pusher (6,000 FE, two Energy Upgrades) with the module aimed `front` east empties into its receiver neighbour (**pusher 0/100000 FE, receiver 6000/100000 FE** by parsed `/modularrouters info`, three operations at 2,000 FE each of eight waited); the identical seeded rig with **no module installed** keeps **6000/100000** and its receiver stays **0** (the differential); the Energy Upgrade (64 in its one slot, no second slot) and the module's shaped recipes craft in a real table with stick controls empty; `runtime::tests` cover capacity/rate (50,000/1,000 per upgrade), the store's rate-and-room insert/extract, excess stow-and-restore, the output offer, the one-slot rule and the kind; `support::tests` the save round trip and the readout segment |
-| other modules not named above (`energy_distributor`, `fluid`/`fluid_2`, `activator`, `creative`) | not ported (a foreign/other id is carried and shown, never run) | gap 1 |
+| **Energy Distributor Module (the router's FE buffer split over up to eight selected blocks — equal share per target per operation, pushing `stored/targets` or pulling `(capacity-stored)/targets`; range 8, up to 48)** | **tested** | E2E AF — a seeded 6,000 FE sender (three Energy Upgrades) with two sneak-selected receiver routers reads **sender 0/150000, receivers 3000/150000 and 3000/150000** by parsed `/modularrouters info`, an unselected in-range router at **0/150000**, a **target-less** distributor and a **module-less** rig beside them each keeping **6000/150000** with their neighbours at **0** (the differentials), and a pulling distributor draining two selected 6,000 FE sources to **0/150000 each** for **12000/150000** in its own buffer; its shapeless recipe (Energy Output Module + Distributor Module) crafts in a real table with a stick control empty. `runtime::tests` cover the kind/range (8/48), the send/pull shares (once-computed integer division, zero targets, remainder) and the simulate-extract cap; `support::tests` the readout line and the targets+direction save round trip |
+| other modules not named above (`fluid_2`, `activator`, `creative`) | not ported (a foreign/other id is carried and shown, never run) | gap 1 |
 | **Placer Module (buffer → one block in the module's direction: the item's block form is written into a replaceable state, one item per placement, down to the module's regulation amount)** | **tested** | E2E W — eight stone in a placer's buffer with `dir=front` on a north-facing router become **one stone block** at `(x,100,-1)`, the buffer **7**, and every later operation is refused because the block is occupied (the artefact's one-destination rule; the brief's "buffer 0 after eight operations" is arithmetically impossible and was not coded as a claim); the identical placer with **no direction** places nothing (buffer 8, air unchanged), a buffer of **stick** places nothing (no block form, buffer 8), a whitelist naming **dirt** places nothing (buffer 8), a placer whose destination **already holds stone** places nothing (buffer 8, block unchanged), `dir=up` places **above** the router with none north (buffer 7), and a Regulator Augment at **3** refuses a buffer of exactly three (buffer 3, air) and places one of **four** (buffer 3, stone) — the buffer's floor; the **Stack Augment is refused on the module itself** and its rig still takes exactly one item for its one placement, which is the row that was `blocked(module-kind)` until this slice; its readout is `modularrouters:placer_module dir=front target=north`, with `regulate=3 augments regulator` once augmented; `runtime::tests` cover `pick_place` (one per operation, the floor at/below the count, the filter, the empty buffer and no count parameter), the kind and its augment limits (none of the Stack Augment, one Regulator), the direction (`dir=none` has no face) and the target block; `support::tests` the readout lines |
 | **Breaker Module (block → buffer: the block in the module's direction is broken with its saved pickaxe and the drops that pass the filter go into the buffer)** | **tested** | E2E X — ten rigs at x=241…268: iron on stone reads **air** with **1 cobblestone** in the buffer; a dirt whitelist leaves the stone and the buffer at 0; glass breaks to air for no drops (the artefact's no-drops + blacklist branch); a **Regulator Augment amount 4 with a buffer already at 4** breaks nothing (`amount > count` is required), while X1's empty buffer breaks; `MatchType BLOCK` with a stone filter breaks and a cobble filter refuses the same stone while `MatchType ITEM` does the opposite; a **stick** in the pickaxe slot is the artefact's `Tiers.STONE` fallback and refuses diamond ore (`incorrect_for_stone_tool`) while an iron pickaxe takes **1 diamond**; `dir=none` breaks nothing; its readout names `pickaxe=` and `match=`, its recipe crafts in a real table with the pickaxe consumed and a stick control empty, and J2 gives and reads back the item; `runtime::tests` cover `break_decision` (drop-pass, no-drop/whitelist, the block-item match, the empty-whitelist refusal), `break_allowed` (inbound floor at/below/above), `MatchType`'s serialized names and `tool_tier`'s stone fallback, `support::tests` the readout and the saved settings |
 | **Speed Upgrade + Stack Upgrade items, and the router's five upgrade slots** (insert rules, per-slot limits, removal, the save) | **tested** | E2E L — right-click install changes `2 item(s) every 20 ticks` and a per-step `+2` against an un-upgraded router's `+1`; one Speed → `18 ticks`, four → `12 ticks`; a 360-tick window delivers 60 against 18; `upgrade … remove` hands the item back and the readout follows; a 5 × 9-speed save is `45 speed` at the 2-tick floor and a sixth upgrade is refused; a tagged upgrade this build does not run is refused; the slots survive a relaunch; `runtime::tests` cover the limits, the cut-to-five read and the carried foreign id |
@@ -2946,9 +2949,10 @@ binary does not list the port's own tests.
    Energy Upgrades (50,000 FE capacity, 1,000 FE per router tick of transfer
    each, sixty-four in its one slot), and the module pushing into the adjacent
    block at that rate, deducting only what the neighbour accepts. The energy
-   *distributor* (targeted push/pull over selected blocks) is **not** this
-   slice: the store and handler above are what it needs, so it is the next
-   energy step. The buffer-item exchange (an energy item in the item buffer,
+   *distributor* (targeted push/pull over selected blocks) **ships in
+   slice 25** (below): the store and handler above are its machinery, and
+   its per-operation share is the stored charge divided once by the target
+   count — no distribution strategy, which its compiled class never reads. The buffer-item exchange (an energy item in the item buffer,
    upstream's `EnergyDirection`) is not carried: `CompiledEnergyOutputModule`
    reads only the router buffer, and the item source is a separate gap.
    **`fluid_module` ships** (slice 24, E2E AE): the router gained its saved
@@ -4469,24 +4473,197 @@ Package 0.2.24: **233,426 B**, SHA-256 `1feb02221592de868433ec90c892d0b176921a31
 187 entries, no `Cargo.lock`.
 
 
+## Slice 25 (2026-12-11) — the Energy Distributor: one equal share per selected receiver (0.2.25)
+
+Slice chosen from this file's own `## Next slice` — gap 1's `energy_distributor`, gauged first
+on upstream semantics and the pin surface, with `blocked(<symbol>)` per absent piece as the
+brief's stop. Tier fit: **machines**, the ledger row — a targeted push/pull over the saved
+list, riding slice 23's FE store/handler and slice 21's target-list machinery; no new store,
+machine or renderer. **The gauge came back expressible**, so the slice implements. One brief
+premise was wrong and was not coded: the brief's "strategy" expectation does not exist in
+this module — upstream's compiled energy distributor never reads a distribution strategy
+(the measurement below), so there is no round-robin cursor here to save.
+
+**The measurement** (`../_shared/evidence/modularrouters/energy-distributor/gauge.log`, pin
+`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, jar `modular-routers-13.2.7+mc1.21.1.jar`,
+upstream `a26024345ee5d565bb79bf48e5a7fe37a27bba90`): `EnergyDistributorModule` implements
+`IRangedModule` (base **8**, hard max **48**) + `ITargetedModule` (`getMaxTargets` **8**,
+valid target = an `EnergyStorage.BLOCK` capability through the clicked face,
+`EnergyDistributorModule.java:56-73`), with the item Distributor's settings component
+(`:27-29`). `CompiledEnergyDistributorModule.execute` (`:26-36`) runs only with a non-empty
+target list and reads **only the direction** of those settings (`isPulling()`); the strategy
+field is carried but unread — contrast the item Distributor's `getEffectiveTarget`
+(`CompiledDistributorModule.java:108-151`), the only reader of `DistributionStrategy`.
+`sendEnergy` (`:38-54`) computes `toSend = stored / targets.size()` **once**, then per target
+simulate-extracts, receives into the target and deducts only what was accepted; `pullEnergy`
+(`:56-72`) is the mirror over `(capacity - stored) / targets`. Targets are filtered at
+compile (`CompiledModule.java:75-77,136-144`: same world, `distSqr <= range²`) and **not**
+sorted (the nearest-first sort is the item distributor's alone, `:91-97`). The router buffer
+caps every extract/receive at 1,000 FE per Energy Upgrade (`ModularRouterBlockEntity.java:
+1092-1099,1115`), so each share is rate-capped again on both sides. Selection is the shared
+targeted model (`ITargetedModule.java:62-94`, `ModuleTarget.java:34-46,114-116`,
+`TargetedModuleAdapter.java:37-105` sneak-toggle in the `MODULE_TARGET_LIST` component).
+Recipe (jar): shapeless `energy_output_module` + `distributor_module` → 1.
+
+### The artefact's rule, re-read
+
+| upstream | what it says | used for |
+|---|---|---|
+| `item/module/EnergyDistributorModule` | ranged 8/48, targeted, max 8 targets, valid target holds an energy capability; energy cost default 0 (`CommonConfig.java:211-213`) | `ModuleKind::EnergyDistributor`, `ENERGY_DIST_BASE/MAX_RANGE`, `energy_distributor_range` |
+| `CompiledEnergyDistributorModule.sendEnergy` / `pullEnergy` | share computed once (`stored/n`, `(capacity-stored)/n`); per target simulate → move → deduct only what moved; filter never tested | `EnergyStore::distributor_{send,pull}_offer` + `simulate_extract`; `energy_distributor_operation` |
+| `CompiledModule.isTargetValid` (:136-144) | same world and within `range²` | the operation's valid-target filter over the saved list |
+| `CompiledDistributorModule.DistributorSettings` (:197-218) | `(strategy, direction)`, default `(ROUND_ROBIN, FROM_ROUTER)` — but the energy class reads only `isPulling()` | reuses the saved `Distributor` compound; readout names push/pull only |
+| jar `recipe/energy_distributor_module.json` | shapeless output module + distributor module → 1 | the carried recipe |
+
+### How it works here
+
+- **`src/runtime.rs`** — `ModuleKind::EnergyDistributor` (known, targeted, ranged 8/48, not a
+  sender); `EnergyStore::distributor_send_offer` / `distributor_pull_offer` (the once-computed
+  integer shares, 0 with no targets) and `simulate_extract` (the rate-and-charge cap the
+  per-target offer re-checks).
+- **`src/support.rs`** — `energy_distributor_operation` in the tick's targeted arm, sharing
+  the cycle's checked-view `EnergyStore` with the Energy Output Module: valid targets are the
+  saved list filtered to same-world in-range, the share is computed once over that count;
+  push simulate-extracts the share, inserts through the target's `ENERGY` capability (its
+  clicked face) in one transaction and deducts only the accepted amount; pull pre-caps each
+  extract by what this buffer would receive (`insert` on a clone), extracts, then inserts —
+  nothing is taken that cannot be held. Save: the entry's `Targets` list and `Distributor`
+  settings ride the slice-21 keys for both distributor kinds; readout
+  `targets=<at>|<at> push|pull` (no strategy claimed); `/modularrouters target` adds to the
+  list and `/modularrouters distributor … push|pull` sets the direction for this kind too;
+  sneak-click selection validates the **energy** capability through the clicked face
+  (`select_any_target`), as upstream's `isValidTarget` does.
+- **Content** — energy distributor item (definition, plain push model, jar textures incl. the
+  pull texture), the shapeless recipe, `modules` tag, lang, creative tab. `craft_check.py`
+  gains the recipe + control (now **34 recipes / 27 controls**).
+
+### Deviations, stated
+
+- **No strategy, by the artefact.** The settings' strategy word is saved and settable through
+  the shared command but never applied — upstream's compiled class reads only the direction.
+  The readout therefore names targets and push/pull only, and no cursor is saved.
+- **Target order is the saved (selection) order**, not nearest-first: the energy class does
+  not sort its list (the item distributor does). With equal shares over accepting targets the
+  order is unobservable; with differing capacities the earlier receivers are served first,
+  as upstream's set order serves them (ours is at least deterministic).
+- **Item beams and the muffler's beam suppression are not carried** (visual; gap 5's family),
+  and **the buffer item's energy exchange is not carried**: the usage text promises FE from
+  an energy item in the item buffer, but the compiled class reads only the router buffer
+  (`CompiledEnergyDistributorModule.java:27-32`) — slice 23's stated deviation, unchanged.
+- **Pull is pre-capped by what the buffer would receive** before anything is extracted from a
+  source; upstream extracts the received amount afterwards. The observable end state is the
+  same (only accepted FE moves); the order exists so this port's checked-view store can never
+  take charge it then has nowhere to put.
+
+### Harness findings worth recording
+
+- **A port defect of its own, found in game and fixed:** `write_modules` persisted `Targets`
+  and `Distributor` only for the item Distributor kind, so the install rewrite dropped the
+  energy kind's sneak-selected list (`targets=none` on the first focused run). Pinned by
+  `an_energy_distributors_targets_and_direction_survive_the_save` (red: 141 passed, 1 failed)
+  before the one-arm fix.
+- **The first focused run died in J1** (`screen: 'dead'` after the blank-upgrade craft, no
+  cause in the log) — a harness flake, not this slice: the rerun passed the whole leg. The
+  failed attempt is not kept as evidence (its AF numbers were already exact; the kept focused
+  log is the passing rerun).
+- The plain-form log gate again read slice 18's regenerated 72 B launch stub
+  `repin-11cd443/e2e-selftest.log` (one line, no verdict); renamed to
+  `e2e-selftest-slice25-stub.txt` with its bytes preserved, the slice-22/23/24
+  pattern, so the plain form reads 8/8 verdicts.
+- The `BUILD_LOCAL=1` slot-scoped rustfmt **write** failed on the runner's campaign-root cwd
+  (`src/lib.rs` not found there); the write was re-run as the scoped direct rustfmt on this
+  port's three sources (`slice25-fmt-write.log` records both), as slice 24's did. Every other
+  step ran through `build-slot.sh` with `BUILD_LOCAL` unset.
+
+### TDD, in the order the ruling asks for
+
+**Red, unit** — three runtime tests (the split rules, the kind/range) and one support test
+(the readout line) written before the names existed
+(`energy-distributor/slice25-test-red.log`, **20 errors**, exit 101).
+
+**Red, in game** — phase AF written first and run on the shipped **0.2.24** game
+(`modularrouters-e2e/e2e-red-energy-distributor.log`):
+
+```
+== AF: the Energy Distributor — FE split over the selected receivers ==
+FAIL: give modularrouters:energy_distributor_module failed (is the energy distributor in this package?)
+EXIT:1
+```
+
+Then the minimal implementation, then the same phase green.
+
+### In game, at 11cd443 (`tools/e2e.sh`, full leg `modularrouters-e2e/e2e-launcher-0.2.25.log`)
+
+```
+== AF: the Energy Distributor — FE split over the selected receivers ==
+  AF after ten operations: sender 0/150000, selected 3000/150000 and 3000/150000, unselected 0/150000, no-target 6000/150000 / neighbour 0/150000, module-less 6000/150000 / neighbour 0/150000, pull sender 12000/150000 from 0/150000 and 0/150000
+  energy distributor module: an energy output module and a distributor module, shapeless -> {"count": 1, "item": "modularrouters:energy_distributor_module", "slot": 200}
+PASS: … EXIT:0
+```
+
+**Why the assertions can fail.** (1) The 0.2.24 run above refuses the item (`EXIT:1`).
+(2) **The FE numbers are exact and parsed** from `/modularrouters info` on all eleven rig
+routers: a distributor that served only its first target, or split by a strategy instead of
+an equal share, reads different numbers (6000/0, or a cursor rotation) and fails; the
+before-window reads of the two differentials are asserted exact at 6000/150000. (3) **The
+unselected in-range router at z=3** stays 0/150000 — an adjacency scan rather than the
+selected list fails there. (4) The **no-target** and **module-less** rigs keep their seeded
+6000 with neighbours at 0 in the same window. (5) The pull rig ends with both sources at 0
+and the buffer at exactly the summed 12000 — a one-source pull cannot produce that pair.
+(6) Targets arrive by sneak-click (the energy-capability validity branch) and read back in
+`info` before the run (`targets=440,100,-4|440,100,-8 push`). `SELFTEST=energy_distributor`
+inverts the near receiver's count (`FAIL: SELFTEST: the near receiver holds 3000/150000 FE,
+so the check is alive`, `EXIT:1`, `modularrouters-e2e/e2e-selftest-energy-distributor-0.2.25.log`),
+and the unmodded control game in the same leg knows neither block nor item. No screenshot
+oracle in this leg (assertions are parsed `info` FE numbers, headless); nothing visual is
+claimed.
+
+### Ladder (every compile step in a `build-slot.sh` lease, `CARGO_INCREMENTAL=0`; BUILD_LOCAL was set only for the scoped rustfmt write and the launcher game build, as every slice's has — they drive the local tree/launcher cache the remote runner cannot)
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| gauge | jar/upstream energy-distributor read + port surface inventory | equal-share push/pull expressible over slice-23 handler; no strategy read upstream; verdict: implement | `energy-distributor/gauge.log` |
+| red, unit | `cargo test --offline` before the names existed | **20 errors**, exit 101 | `energy-distributor/slice25-test-red.log` |
+| red, save round trip | `cargo test --offline` with the new save test, before the `write_modules` fix | **141 passed, 1 failed** (targets dropped), exit 101 | `energy-distributor/slice25-test-save-red.log` |
+| red, in game | `tools/e2e.sh` phase AF on the **0.2.24** game | `give modularrouters:energy_distributor_module failed`, `FAIL`, `EXIT:1` | `modularrouters-e2e/e2e-red-energy-distributor.log` |
+| tests | `cargo test --offline` | **142 passed**, 0 failed | `energy-distributor/slice25-test2.log` (= `sdk-test.log`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings | `energy-distributor/slice25-clippy2.log` |
+| format | scoped rustfmt write (see Harness findings) + `cargo fmt --check` | exit 0, empty diff | `energy-distributor/slice25-fmt-write.log`, `slice25-fmt-check2.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` (twice) | second build `cmp`-identical, **240,063 B** | `energy-distributor/slice25-build2.log`, `slice25-build-second2.log` |
+| registry check | `cargo horizon-mod check modularrouters.hmod` (`HORIZON_SDK_BASE=…/sdk/11cd443/channel`) | `modularrouters 0.2.25 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, exit 0 | `energy-distributor/slice25-check2.log` |
+| fits the pin | `… fits modularrouters.hmod --build 11cd443…` | `11cd443  made for`, exit 0; **194 entries**, no `Cargo.lock` | `energy-distributor/slice25-check2.log` |
+| gate | `python3 ports/tools/verify-sdk-package.py modularrouters` | **1/1**, exit 0 | `energy-distributor/slice25-verify-sdk.log` |
+| manifest bump | `launcher-game.sh build modularrouters` (scoped `BUILD_LOCAL=1`) | `native-11cd443-9acff89e2852 built and selected`; `native build … on 11cd443: modularrouters 0.2.25` | `energy-distributor/slice25-launcher-build2.log` |
+| focused leg | `ONLY=Y tools/e2e.sh` (AF + the Y–AE regressions outside the gate) | **PASS** + `EXIT:0`, AF numbers exact, recipe crafts | `modularrouters-e2e/e2e-energy-distributor-focused-0.2.25.log` |
+| the leg | `tools/e2e.sh` (full, phases A–AF, J1–J4, K, L, control leg) | **PASS** + `EXIT:0` (first run) | `modularrouters-e2e/e2e-launcher-0.2.25.log` |
+| the counterfactual | `SELFTEST=energy_distributor ONLY=Y tools/e2e.sh` | `FAIL: SELFTEST: the near receiver holds 3000/150000 FE…` + `EXIT:1` | `modularrouters-e2e/e2e-selftest-energy-distributor-0.2.25.log` |
+| the logs | `check-e2e-logs.py modularrouters --strict` and `… modularrouters-e2e --strict` | exit 0 (see this session) | this session |
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-port
+
+Package 0.2.25: **240,063 B**, SHA-256 `6eed9f99617aa50576a554a2fddaeed365f5813f4a9cd6ef51ecbec6394b736e`,
+194 entries, no `Cargo.lock`.
+
+
 ## Next slice
 
-The **Energy Distributor** (`energy_distributor`), per slice 23's order: a
-targeted push/pull over up to eight selected blocks (range 8/48), splitting
-its offer over the targets the way the item Distributor splits items. Slice 23's
-saved FE store and per-BE `ENERGY` handler are its machinery — no new store is
-needed — and the Distributor Module's target list, strategies and
-`/modularrouters distributor` command are the pattern for its selection half.
-Tier fit: **machines** — the router's saved store and a capability move; no new
-machine or renderer. The in-game assertion that would prove it: a seeded router
-(6000 FE) with two selected receiver blocks splits its charge between them by
-the saved strategy (round-robin halves read back by `/modularrouters info` on
-all three routers), an unselected distributor and a module-less rig keep their
-charge as the differentials, and `SELFTEST=energy_distributor` inverts the
-split to `FAIL`/`EXIT:1`. Behind it, the **Fluid Module Mk2**
-(`fluid_module_2`, targeted at 12/24 over the slice-24 tank — no new store
-needed either), `activator` stays behind the pin's missing callable item-use,
-and `sender_module_3` stays `blocked(cross-level-capability)`.
+The **Fluid Module Mk2** (`fluid_module_2`), per slice 24's order: the targeted,
+ranged (12/24) sibling of slice 24's Mk1 over the same saved tank and `FLUIDS`
+handler — no new store is needed. Its selection half is the one this slice just
+proved for energy (`Targets` list, sneak-select with the fluid capability as the
+validity test, `/modularrouters target` list behaviour), and its per-operation
+offer is the Mk1's `transfer_offer` (module cap against the router's rate
+allowance), pushed to or pulled from each selected block in turn. Tier fit:
+**machines** — the router's saved tank and a capability move; no new machine or
+renderer. The in-game assertion that would prove it: a router whose tank holds a
+seeded 1000 mB with the Mk2 set `from_router` over two selected cauldrons drains
+into both (each reading `minecraft:water_cauldron[level=3]`, tank `none 0/1000`
+by parsed `/modularrouters info` and block state on all three), a pull-direction
+rig fills its tank from two selected sources, an unselected cauldron and a
+module-less rig stay put as the differentials, and `SELFTEST=fluid_module_2`
+inverts the drain to `FAIL`/`EXIT:1`. Behind it, `activator` stays behind the
+pin's missing callable item-use, and `sender_module_3` stays
+`blocked(cross-level-capability)`.
 
 ### Historical (superseded) next-slice text
 

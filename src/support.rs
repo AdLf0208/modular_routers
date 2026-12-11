@@ -1064,7 +1064,10 @@ fn write_modules(nbt: &mut Compound, modules: &[Module]) {
             if let Some(target) = &module.target {
                 write_target(&mut entry, target);
             }
-            if matches!(module.kind, ModuleKind::Distributor) {
+            if matches!(
+                module.kind,
+                ModuleKind::Distributor | ModuleKind::EnergyDistributor
+            ) {
                 if !module.targets().is_empty() {
                     let targets: Vec<Tag> = module
                         .targets()
@@ -2694,6 +2697,96 @@ fn energy_output_operation(
     true
 }
 
+/// One Energy Distributor operation (`CompiledEnergyDistributorModule.execute`):
+/// every selected receiver is offered the same share — the visible charge
+/// divided once by the target count when pushing, or the room divided once
+/// when pulling — capped again by each side's transfer rate, and only what a
+/// target accepts (or gives) moves. The compiled class reads only the
+/// settings' direction, so no distribution strategy is applied and the module
+/// filter is not tested, as upstream does not test it. Targets outside the
+/// module's reach (or in another level) are not offered anything
+/// (`CompiledModule.isTargetValid`), and with none left the share is not
+/// computed at all.
+fn energy_distributor_operation(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    module: &Module,
+    store: &mut EnergyStore,
+    upgrades: u32,
+    dimension: &str,
+) -> bool {
+    let Some(range) = module.current_range() else {
+        return false;
+    };
+    let valid: Vec<&Target> = module
+        .targets()
+        .iter()
+        .filter(|target| target.same_world(dimension) && in_range(pos, target.pos, range))
+        .collect();
+    if valid.is_empty() {
+        return false;
+    }
+    let mut worked = false;
+    if module.distributor().pulling {
+        let share = store.distributor_pull_offer(upgrades, valid.len());
+        if share == 0 {
+            return false;
+        }
+        for target in &valid {
+            // What this buffer would receive of the share (rate and room), so
+            // nothing is extracted from a source that cannot be taken in.
+            let receivable = {
+                let mut sim = *store;
+                sim.insert(upgrades, share)
+            };
+            if receivable == 0 {
+                continue;
+            }
+            let Some(handler) =
+                level.capability(host, &ENERGY, target.pos, Some(Direction::ALL[target.face]))
+            else {
+                continue;
+            };
+            let want = receivable.min(handler.amount(host));
+            if want == 0 {
+                continue;
+            }
+            let extracted = host
+                .transaction(|host, tx| Ok::<u32, ()>(handler.extract(host, tx, want)))
+                .unwrap_or(0);
+            if extracted == 0 {
+                continue;
+            }
+            worked |= store.insert(upgrades, extracted) > 0;
+        }
+    } else {
+        let share = store.distributor_send_offer(upgrades, valid.len());
+        if share == 0 {
+            return false;
+        }
+        for target in &valid {
+            let to_extract = store.simulate_extract(upgrades, share);
+            if to_extract == 0 {
+                continue;
+            }
+            let Some(handler) =
+                level.capability(host, &ENERGY, target.pos, Some(Direction::ALL[target.face]))
+            else {
+                continue;
+            };
+            let inserted = host
+                .transaction(|host, tx| Ok::<u32, ()>(handler.insert(host, tx, to_extract)))
+                .unwrap_or(0);
+            if inserted > 0 {
+                store.extract(upgrades, inserted);
+                worked = true;
+            }
+        }
+    }
+    worked
+}
+
 /// One Fluid Module operation (`CompiledFluidModule.execute` against a
 /// neighbour fluid handler): pull into the tank (`to_router`, the default)
 /// or push the tank out (`from_router`), at most the module cap against the
@@ -2862,6 +2955,18 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
                 }
                 ran
             }
+            // An energy distributor pushes/pulls FE over its selected blocks
+            // (`ITargetedModule`, so its direction names nothing), splitting
+            // one share over every valid target from the cycle's FE store.
+            ModuleKind::EnergyDistributor => energy_distributor_operation(
+                host,
+                level,
+                pos,
+                module,
+                &mut energy,
+                upgrades.energy(),
+                &dimension,
+            ),
             // A void module acts on the router's own buffer wherever it is told to
             // point (`isDirectional` is false upstream), so the direction is not
             // resolved and no neighbour is read.
@@ -3148,11 +3253,14 @@ pub(crate) fn right_click(host: HostSide<'_>, event: &mut RightClickBlockEvent<'
         .unwrap_or(false);
     if ModuleKind::of(&item).is_targeted()
         && sneaking
-        && let Some(target) = select_target(host, level, click.pos, click.hit.face)
+        && let Some(target) = select_any_target(&item, host, level, click.pos, click.hit.face)
     {
         // A distributor toggles the block in its list (sneak-click again to
         // remove it, up to eight); an Mk2 simply selects its one target.
-        let written = if matches!(ModuleKind::of(&item), ModuleKind::Distributor) {
+        let written = if matches!(
+            ModuleKind::of(&item),
+            ModuleKind::Distributor | ModuleKind::EnergyDistributor
+        ) {
             let mut list = item_targets(held);
             if list.contains(&target) {
                 list.retain(|held_target| held_target != &target);
@@ -3189,7 +3297,10 @@ pub(crate) fn right_click(host: HostSide<'_>, event: &mut RightClickBlockEvent<'
         {
             return Flow::Continue;
         }
-        if matches!(ModuleKind::of(&item), ModuleKind::Distributor) {
+        if matches!(
+            ModuleKind::of(&item),
+            ModuleKind::Distributor | ModuleKind::EnergyDistributor
+        ) {
             tell(
                 host,
                 player,
@@ -3270,6 +3381,26 @@ fn select_target(
     handler_facing(host, level, pos, Some(Direction::ALL[face]))?;
     let dimension = level.dimension().id(&*host)?;
     Some(Target::new(pos, face, &dimension))
+}
+
+/// The target a sneak-click selects for `item`: the Energy Distributor's
+/// valid target holds an energy capability through the clicked face
+/// (`EnergyDistributorModule.isValidTarget`), where every other targeted
+/// module's holds an inventory (`ITargetedModule.isValidTarget` default).
+fn select_any_target(
+    item: &str,
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    normal: [i32; 3],
+) -> Option<Target> {
+    if matches!(ModuleKind::of(item), ModuleKind::EnergyDistributor) {
+        let face = face_of_normal(normal)?;
+        level.capability(host, &ENERGY, pos, Some(Direction::ALL[face]))?;
+        let dimension = level.dimension().id(&*host)?;
+        return Some(Target::new(pos, face, &dimension));
+    }
+    select_target(host, level, pos, normal)
 }
 
 /// Whether `item` is a module: one this port runs, or one the [`MODULE_TAG`] item
@@ -3793,6 +3924,28 @@ fn module_line(
         }
         _ => String::new(),
     };
+    // An energy distributor's target list and direction are its module
+    // screen's too, but its compiled class reads no strategy, so its line
+    // names the list and push/pull only.
+    let energy_distributor = match module.kind {
+        ModuleKind::EnergyDistributor => {
+            let held: Vec<String> = module.targets().iter().map(Target::at_text).collect();
+            format!(
+                " targets={} {}",
+                if held.is_empty() {
+                    "none".to_string()
+                } else {
+                    held.join("|")
+                },
+                if module.distributor().pulling {
+                    "pull"
+                } else {
+                    "push"
+                }
+            )
+        }
+        _ => String::new(),
+    };
     // A distributor's target list and its two settings fields are the module
     // screen's; the readout names them, push or pull included.
     let distributor = match module.kind {
@@ -3863,7 +4016,7 @@ fn module_line(
         format!(" augments {}", list.join(","))
     };
     format!(
-        "module {index} at {},{},{}: {} dir={} target={target}{at}{range}{fling}{breaker}{detect}{template}{distributor}{player}{fluid}{items}{regulate}{augments} filter {mode} {list}",
+        "module {index} at {},{},{}: {} dir={} target={target}{at}{range}{fling}{breaker}{detect}{template}{distributor}{energy_distributor}{player}{fluid}{items}{regulate}{augments} filter {mode} {list}",
         pos[0],
         pos[1],
         pos[2],
@@ -4453,7 +4606,10 @@ fn set_target(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, slot: i32, a
             refused = true;
             return false;
         }
-        was_distributor = matches!(module.kind, ModuleKind::Distributor);
+        was_distributor = matches!(
+            module.kind,
+            ModuleKind::Distributor | ModuleKind::EnergyDistributor
+        );
         if was_distributor {
             // The command adds to the distributor's list (or clears it with
             // `none`); changing the list recompiles upstream, which resets
@@ -4539,7 +4695,10 @@ fn set_distributor(
     };
     let mut refused = false;
     let applied = edit_module(host, level, pos, slot, |module| {
-        if !matches!(module.kind, ModuleKind::Distributor) {
+        if !matches!(
+            module.kind,
+            ModuleKind::Distributor | ModuleKind::EnergyDistributor
+        ) {
             refused = true;
             return false;
         }
@@ -6615,6 +6774,58 @@ mod tests {
             "module 0 at 401,100,0: modularrouters:energy_output_module dir=front \
              target=east filter blacklist none"
         );
+    }
+
+    #[test]
+    fn an_energy_distributor_line_names_its_targets_and_direction() {
+        // The compiled energy distributor reads only the direction of its
+        // settings (`isPulling`); there is no strategy to name. Its line
+        // carries the selected list and push/pull, as the item distributor's
+        // does beside its strategy.
+        let targets = vec![
+            Target::new([440, 100, -5], 2, "minecraft:the_end"),
+            Target::new([440, 100, -7], 2, "minecraft:the_end"),
+        ];
+        let module = Module::new(ModuleKind::EnergyDistributor, Relative::None, Filter::any())
+            .with_targets(targets);
+        let lines = describe(
+            [440, 100, 0],
+            Facing::North,
+            false,
+            &[module],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
+        assert_eq!(
+            lines[1],
+            "module 0 at 440,100,0: modularrouters:energy_distributor_module dir=none \
+             target=none range=8 targets=440,100,-5|440,100,-7 push filter blacklist none"
+        );
+    }
+
+    #[test]
+    fn an_energy_distributors_targets_and_direction_survive_the_save() {
+        // Its selected list and settings ride in the same entry keys as the
+        // item Distributor's (`Targets`, `Distributor`): what the tick reads
+        // back is what the sneak-clicks chose.
+        use crate::runtime::{DistributionStrategy, Distributor};
+        let targets = vec![
+            Target::new([440, 100, -4], 2, "minecraft:the_end"),
+            Target::new([440, 100, -8], 2, "minecraft:the_end"),
+        ];
+        let module = Module::new(ModuleKind::EnergyDistributor, Relative::None, Filter::any())
+            .with_targets(targets.clone())
+            .with_distributor(Distributor::new(DistributionStrategy::DEFAULT, true));
+        let mut nbt = Compound::new();
+        write_modules(&mut nbt, std::slice::from_ref(&module));
+        let read = read_modules(&nbt);
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].kind, ModuleKind::EnergyDistributor);
+        assert_eq!(read[0].targets(), targets.as_slice());
+        assert!(read[0].distributor().pulling);
     }
 
     #[test]
