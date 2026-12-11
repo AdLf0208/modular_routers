@@ -56,6 +56,7 @@ EXTRUDER1_MODULE = "modularrouters:extruder_module_1"
 EXTRUDER2_MODULE = "modularrouters:extruder_module_2"
 DETECTOR_MODULE = "modularrouters:detector_module"
 DISTRIBUTOR_MODULE = "modularrouters:distributor_module"
+PLAYER_MODULE = "modularrouters:player_module"
 
 
 def main() -> int:
@@ -492,6 +493,27 @@ def main() -> int:
         ],
         DISTRIBUTOR_MODULE, 1, SENDER2,
     )
+    # The Player Module: the jar's shaped recipe (" H "/"SZP"/" C ") with
+    # sender_module_2 standing for the blocked sender_module_3 (recorded
+    # deviation, notes slice 22).
+    check(
+        "player module: helmet, sender Mk2, skull, puller Mk2, chestplate, shaped",
+        [
+            ("minecraft:diamond_helmet", 1),
+            (SENDER2, 1),
+            ("minecraft:wither_skeleton_skull", 1),
+            (PULLER2, 1),
+            ("minecraft:diamond_chestplate", 1),
+        ],
+        [
+            ("minecraft:diamond_helmet", every(GRID["tm"])),
+            (SENDER2, every(GRID["ml"])),
+            ("minecraft:wither_skeleton_skull", every(GRID["mm"])),
+            (PULLER2, every(GRID["mr"])),
+            ("minecraft:diamond_chestplate", every(GRID["bm"])),
+        ],
+        PLAYER_MODULE, 1, SENDER2,
+    )
 
     # --- controls: a wrong ingredient leaves the result empty ----------------
     empty_control(
@@ -669,6 +691,23 @@ def main() -> int:
         ],
     )
     empty_control(
+        "player module with a stick where the skull goes",
+        [
+            ("minecraft:diamond_helmet", 1),
+            (SENDER2, 1),
+            ("minecraft:stick", 1),
+            (PULLER2, 1),
+            ("minecraft:diamond_chestplate", 1),
+        ],
+        [
+            ("minecraft:diamond_helmet", every(GRID["tm"])),
+            (SENDER2, every(GRID["ml"])),
+            ("minecraft:stick", every(GRID["mm"])),
+            (PULLER2, every(GRID["mr"])),
+            ("minecraft:diamond_chestplate", every(GRID["bm"])),
+        ],
+    )
+    empty_control(
         "vacuum module with a stick where the ender eye goes",
         [(BLANK, 1), ("minecraft:hopper", 1), ("minecraft:stick", 1)],
         [
@@ -682,8 +721,8 @@ def main() -> int:
         for line in failures:
             print(f"  FAIL {line}", file=sys.stderr)
         return 1
-    print("  twenty-eight carried recipes craft their declared id and count, the grid empties,")
-    print("  each distinctive ingredient is consumed, and twenty-one wrong-ingredient controls craft nothing")
+    print("  twenty-nine carried recipes craft their declared id and count, the grid empties,")
+    print("  each distinctive ingredient is consumed, and twenty-two wrong-ingredient controls craft nothing")
     return 0
 
 

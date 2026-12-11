@@ -13,6 +13,7 @@
     "modularrouters:extruder_module_1",
     "modularrouters:extruder_module_2",
     "modularrouters:detector_module",
-    "modularrouters:distributor_module"
+    "modularrouters:distributor_module",
+    "modularrouters:player_module"
   ]
 }

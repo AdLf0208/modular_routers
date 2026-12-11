@@ -32,14 +32,14 @@ use crate::runtime::{
     DISTRIBUTOR_MAX_TARGETS, Detector, DistributionStrategy, Distributor, Dropped,
     EXTRUDER1_BASE_RANGE, EXTRUDER2_BASE_RANGE, EXTRUDER2_TEMPLATE_SLOTS, Emission, FACE_COUNT,
     FACE_NAMES, Face, Facing, Filter, Flinger, MAX_FILTER_ITEMS, MODULE_SLOTS, MatchType, Module,
-    ModuleKind, Pos, Relative, Slot, Stack, Target, TemplateSlot, UPGRADE_SLOTS, Upgrade,
-    UpgradeKind, Upgrades, VacuumOp, break_allowed, break_decision, buffer_after_pull,
-    buffer_after_send, detector_emissions, distributor_choice, drop_point, emission_signal,
-    extruder_break_offset, extruder_place_offset, extruder_should_extend, extruder2_template,
-    face_of_normal, facing_for_placement, facing_of_state, fling_velocity, in_range,
-    is_operation_tick, items_per_operation, parse_pos, phase_of, pick_drop, pick_place, pick_pull,
-    pick_send, pick_void, scan_positions, send_quota, side_towards, step, tick_rate, tool_tier,
-    vacuum_box, vacuum_centre,
+    ModuleKind, PlayerSection, PlayerSettings, Pos, Relative, Slot, Stack, Target, TemplateSlot,
+    UPGRADE_SLOTS, Upgrade, UpgradeKind, Upgrades, VacuumOp, break_allowed, break_decision,
+    buffer_after_pull, buffer_after_send, detector_emissions, distributor_choice, drop_point,
+    emission_signal, extruder_break_offset, extruder_place_offset, extruder_should_extend,
+    extruder2_template, face_of_normal, facing_for_placement, facing_of_state, fling_velocity,
+    in_range, is_operation_tick, items_per_operation, parse_pos, phase_of, pick_drop, pick_place,
+    pick_pull, pick_send, pick_void, plan_player_insert, scan_positions, send_quota, side_towards,
+    step, tick_rate, tool_tier, uuid_from_text, uuid_text, vacuum_box, vacuum_centre,
 };
 
 /// The router block (and its item).
@@ -91,6 +91,17 @@ const DIST_PULLING: &str = "pulling";
 /// module, reset whenever the router recompiles; this port saves it, so the
 /// scan resumes where the last operation left it.
 const MODULE_DIST_NEXT: &str = "DistNext";
+/// A player module's two settings and bound owner inside its `Modules`
+/// entry: upstream keeps them in the module item's `PLAYER_SETTINGS` and
+/// `OWNER` components; this port keeps them beside `dir` and `filter` as
+/// `{owner, direction, section}`, the owner as its UUID text.
+const MODULE_PLAYER: &str = "Player";
+const PLAYER_OWNER: &str = "owner";
+const PLAYER_DIRECTION: &str = "direction";
+const PLAYER_SECTION: &str = "section";
+/// The item tag upstream refuses to move into or out of a player inventory
+/// (`CompiledPlayerModule.isItemBlacklisted`); the jar ships it empty.
+const PLAYER_BLACKLIST_TAG: &str = "modularrouters:player_module_blacklist";
 const TARGET_X: &str = "x";
 const TARGET_Y: &str = "y";
 const TARGET_Z: &str = "z";
@@ -586,6 +597,40 @@ fn write_distributor(entry: &mut Compound, distributor: Distributor) {
     entry.insert(MODULE_DISTRIBUTOR.into(), Tag::Compound(settings));
 }
 
+/// A player module's settings and bound owner (`Player`), defaulting exactly
+/// as `PlayerSettings.DEFAULT` does (pull from the main inventory) with no
+/// owner when a save has neither. An owner word that is not a UUID binds
+/// nobody, so a corrupt save runs nowhere instead of at the wrong player.
+fn read_player(entry: &Compound) -> (PlayerSettings, Option<u128>) {
+    let Some(Tag::Compound(settings)) = entry.get(&MODULE_PLAYER.into()) else {
+        return (PlayerSettings::DEFAULT, None);
+    };
+    let parsed = string(settings, PLAYER_DIRECTION)
+        .zip(string(settings, PLAYER_SECTION))
+        .and_then(|(direction, section)| PlayerSettings::from_names(&direction, &section));
+    let owner = string(settings, PLAYER_OWNER).and_then(|text| uuid_from_text(&text));
+    (parsed.unwrap_or_default(), owner)
+}
+
+/// Write a player module's settings and bound owner into its saved entry.
+/// The owner is written only when one is bound.
+fn write_player(entry: &mut Compound, settings: PlayerSettings, owner: Option<u128>) {
+    let mut player = Compound::new();
+    if let Some(owner) = owner {
+        let text = uuid_text(owner);
+        player.insert(PLAYER_OWNER.into(), Tag::String(text.as_str().into()));
+    }
+    player.insert(
+        PLAYER_DIRECTION.into(),
+        Tag::String(settings.direction_name().into()),
+    );
+    player.insert(
+        PLAYER_SECTION.into(),
+        Tag::String(settings.section.name().into()),
+    );
+    entry.insert(MODULE_PLAYER.into(), Tag::Compound(player));
+}
+
 /// The target a module item carries between the player's hand and an install
 /// (`ModDataComponents.MODULE_TARGET_LIST`), read from its component patch.
 fn item_target(stack: &ItemStack) -> Option<Target> {
@@ -679,7 +724,9 @@ fn read_modules(nbt: &Compound) -> Vec<Module> {
                     .collect(),
                 _ => Vec::new(),
             };
+            let (player_settings, player_owner) = read_player(entry);
             let mut module = Module::new(kind, direction, Filter::new(whitelist, items))
+                .with_player(player_settings, player_owner)
                 .with_regulation(count(entry, MODULE_REGULATE))
                 .with_flinger(read_flinger(entry))
                 .with_breaker(read_breaker(entry))
@@ -761,6 +808,9 @@ fn write_modules(nbt: &mut Compound, modules: &[Module]) {
                         Tag::Int(i32::try_from(module.dist_next()).unwrap_or(i32::MAX)),
                     );
                 }
+            }
+            if matches!(module.kind, ModuleKind::Player) {
+                write_player(&mut entry, module.player_settings(), module.player_owner());
             }
             if !module.augments().is_empty() {
                 write_augments(&mut entry, module.augments());
@@ -1322,6 +1372,260 @@ fn distributor_operation(
         send_to(host, level, target.pos, target.face, module, entity, items)
     };
     (ran, Some(next))
+}
+
+/// What a Player Module's section of its owner's inventory currently holds:
+/// the pure layer's slot view, each held stack's item key and max stack size,
+/// and the stacks themselves by slot number, for the write back.
+struct PlayerView {
+    slots: Vec<Slot>,
+    keys: BTreeMap<String, (ItemKey, u32)>,
+    held: BTreeMap<u32, ItemStack>,
+}
+
+/// One section of a live player's inventory, as [`PlayerView`]. The ender
+/// section reads the ender listing (slots numbered inside that inventory);
+/// the others read the inventory listing kept to the section's slots.
+fn player_view(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    section: PlayerSection,
+) -> Option<PlayerView> {
+    let listing = if matches!(section, PlayerSection::Ender) {
+        player.ender_chest(&*host)?
+    } else {
+        player
+            .inventory_slots(&*host)?
+            .into_iter()
+            .filter(|(slot, _)| section.contains(*slot))
+            .collect()
+    };
+    let mut view = PlayerView {
+        slots: Vec::new(),
+        keys: BTreeMap::new(),
+        held: BTreeMap::new(),
+    };
+    for (slot, stack) in listing {
+        let item = stack.item();
+        let id = item.id(&*host);
+        let max = host.max_stack_size(item).unwrap_or(64);
+        view.keys.insert(id.clone(), (item, max));
+        view.slots
+            .push(Slot::new(slot as usize, &id, stack.count()).with_extra(&component_key(&stack)));
+        view.held.insert(slot, stack);
+    }
+    Some(view)
+}
+
+/// Write one slot of the owner's section, journaled in a transaction so a
+/// multi-slot insert that fails part way restores the slots it already
+/// wrote. False when the write was refused (stale, dead, a bad stack): the
+/// caller then moves nothing.
+fn player_write(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    section: PlayerSection,
+    writes: &[(u32, Option<ItemStack>)],
+) -> bool {
+    host.transaction(|host, _tx| {
+        for (slot, stack) in writes {
+            let written = if matches!(section, PlayerSection::Ender) {
+                player.set_ender_chest_slot(host, *slot, stack.clone())
+            } else {
+                player.set_inventory_slot(host, *slot, stack.clone())
+            };
+            written.map_err(|_| ())?;
+        }
+        Ok::<(), ()>(())
+    })
+    .is_ok()
+}
+
+/// Whether `item` is in the tag upstream refuses to move through a player
+/// inventory (`player_module_blacklist`, shipped empty by the jar).
+fn player_blacklisted(host: &dyn Host, item: &str) -> bool {
+    let Some(entry) = host.registry_entry(ITEM_REGISTRY, item) else {
+        return false;
+    };
+    host.registry_entry_in_tag(&entry, PLAYER_BLACKLIST_TAG)
+        .unwrap_or(false)
+}
+
+/// One Player Module operation (`CompiledPlayerModule.execute`): move items
+/// between the buffer and the saved owner's inventory section. The owner is
+/// resolved live by UUID every operation — offline, the module does nothing,
+/// as upstream's null live player does — and a blacklisted buffer stack
+/// stops both directions before anything moves.
+fn player_operation(
+    host: &mut dyn ServerHost,
+    module: &Module,
+    entity: &mut mod_api::ModBlockEntityView<'_>,
+    items: u32,
+) -> bool {
+    let Some(owner) = module.player_owner() else {
+        return false;
+    };
+    let Some(player) = host.player(owner) else {
+        return false;
+    };
+    let buffer = buffer_stack(&*host, entity);
+    if let Some(stack) = &buffer
+        && player_blacklisted(&*host, &stack.item)
+    {
+        return false;
+    }
+    let settings = module.player_settings();
+    if settings.to_router {
+        player_pull(host, player, module, entity, items, &buffer)
+    } else {
+        player_send(host, player, module, entity, items, &buffer)
+    }
+}
+
+/// TO_ROUTER: take from the owner's section into the buffer, exactly as a
+/// puller takes from a container (`transferToRouter` over the section's
+/// handler). The owner's slot is written first, in its own transaction; the
+/// buffer follows only once that write committed.
+fn player_pull(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    module: &Module,
+    entity: &mut mod_api::ModBlockEntityView<'_>,
+    items: u32,
+    buffer: &Option<Stack>,
+) -> bool {
+    let settings = module.player_settings();
+    let Some(view) = player_view(host, player, settings.section) else {
+        return false;
+    };
+    let max_for = |item: &str| view.keys.get(item).map_or(64, |(_, max)| *max);
+    let Some((slot, wanted)) = pick_pull(
+        &view.slots,
+        &module.filter,
+        buffer.as_ref(),
+        max_for,
+        items,
+        module.regulation_amount(),
+    ) else {
+        return false;
+    };
+    let Ok(slot) = u32::try_from(slot) else {
+        return false;
+    };
+    let Some(held) = view.held.get(&slot) else {
+        return false;
+    };
+    let left = held.count().saturating_sub(wanted);
+    let remainder = if left == 0 {
+        None
+    } else {
+        let mut rest = held.clone();
+        if rest.set_count(left).is_err() {
+            return false;
+        }
+        Some(rest)
+    };
+    if !player_write(host, player, settings.section, &[(slot, remainder)]) {
+        return false;
+    }
+    let pulled = saved_stack(&*host, held);
+    let after = buffer_after_pull(buffer.as_ref(), &pulled, wanted);
+    let mut stack = held.clone();
+    if stack.set_count(after.count).is_err() {
+        return false;
+    }
+    write_buffer(entity, Some(stack));
+    true
+}
+
+/// FROM_ROUTER: send from the buffer into the owner's section
+/// (`transferItems` over the section's handler, the Regulator Augment's
+/// amount the owner's floor). The section's slots are written first, in one
+/// transaction planned whole by [`plan_player_insert`]; the buffer follows
+/// only once they committed. The ARMOR section's special one-into-its-slot
+/// insert has no equip-slot answer at this pin (no equipment-slot helper,
+/// no `*_armor` item tags in 26.3), so it stays fail-closed here.
+fn player_send(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    module: &Module,
+    entity: &mut mod_api::ModBlockEntityView<'_>,
+    items: u32,
+    buffer: &Option<Stack>,
+) -> bool {
+    let settings = module.player_settings();
+    if matches!(settings.section, PlayerSection::Armor) {
+        return false;
+    }
+    let Some(stack) = entity
+        .items
+        .get(BUFFER_SLOT)
+        .and_then(Option::as_ref)
+        .cloned()
+    else {
+        return false;
+    };
+    let held_buffer = saved_stack(&*host, &stack);
+    let Some((_, wanted)) = pick_send(buffer.as_ref(), &module.filter, items) else {
+        return false;
+    };
+    let Some(view) = player_view(host, player, settings.section) else {
+        return false;
+    };
+    let amount = module.regulation_amount();
+    let existing = if amount == 0 {
+        0
+    } else {
+        view.slots
+            .iter()
+            .filter(|slot| slot.is(&held_buffer))
+            .map(|slot| slot.count)
+            .sum::<u32>()
+            .min(amount)
+    };
+    let wanted = send_quota(wanted, amount, existing);
+    if wanted == 0 {
+        return false;
+    }
+    let item = stack.item();
+    let max = host.max_stack_size(item).unwrap_or(64);
+    let Some(plan) = plan_player_insert(
+        &view.slots,
+        &settings.section.slot_numbers(),
+        &held_buffer,
+        wanted,
+        max,
+    ) else {
+        return false;
+    };
+    let mut writes: Vec<(u32, Option<ItemStack>)> = Vec::new();
+    for (slot, count) in plan {
+        let mut put = match view.held.get(&slot) {
+            Some(held) => held.clone(),
+            None => match ItemStack::new(item, count) {
+                Some(fresh) => fresh,
+                None => return false,
+            },
+        };
+        if put.set_count(count).is_err() {
+            return false;
+        }
+        writes.push((slot, Some(put)));
+    }
+    if !player_write(host, player, settings.section, &writes) {
+        return false;
+    }
+    match buffer_after_send(&held_buffer, wanted) {
+        Some(after) => {
+            let mut left = stack;
+            if left.set_count(after.count).is_err() {
+                return false;
+            }
+            write_buffer(entity, Some(left));
+        }
+        None => write_buffer(entity, None),
+    }
+    true
 }
 
 /// Save a distributor's round-robin cursor into its `Modules` entry (the tick's
@@ -2124,6 +2428,10 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
             // point (`isDirectional` is false upstream), so the direction is not
             // resolved and no neighbour is read.
             ModuleKind::Void => void_from_buffer(&*host, module, &mut event.entity, items),
+            // A player module works on its owner's inventory wherever the
+            // owner stands (`isDirectional` is false upstream), so it runs
+            // before any direction is resolved, like the void.
+            ModuleKind::Player => player_operation(host, module, &mut event.entity, items),
             // A vacuum sweeps the dropped items in a box around the router; with no
             // direction that box is centred on the router itself, so it runs before
             // the direction is resolved (`isOmniDirectional`, and its own
@@ -2632,6 +2940,12 @@ fn install_from_hand(
             return false;
         }
         let mut module = Module::new(ModuleKind::of(&item), Relative::None, Filter::any());
+        // A player module's owner is bound at install to the installer:
+        // upstream binds it by sneak-using the item, which this port has no
+        // item-use path for, so the click that installs it is the binding.
+        if matches!(module.kind, ModuleKind::Player) {
+            module = module.with_player(PlayerSettings::DEFAULT, Some(player));
+        }
         if let Some(target) = selected {
             module = module.with_target(target);
         }
@@ -3023,6 +3337,22 @@ fn module_line(
         }
         _ => String::new(),
     };
+    // A player module's owner profile and its two settings fields are the
+    // module screen's; the readout names them, bound owner included.
+    let player = match module.kind {
+        ModuleKind::Player => {
+            let settings = module.player_settings();
+            let owner = module
+                .player_owner()
+                .map_or_else(|| "none".to_string(), uuid_text);
+            format!(
+                " player={}/{} owner={owner}",
+                settings.direction_name(),
+                settings.section.name()
+            )
+        }
+        _ => String::new(),
+    };
     // `CompiledModule.getItemsPerTick`: a module holding Stack Augments moves a
     // count of its own, so say how many — beside the slots that decided it. A
     // module without one moves the router's count, which the summary line names.
@@ -3052,7 +3382,7 @@ fn module_line(
         format!(" augments {}", list.join(","))
     };
     format!(
-        "module {index} at {},{},{}: {} dir={} target={target}{at}{range}{fling}{breaker}{detect}{template}{distributor}{items}{regulate}{augments} filter {mode} {list}",
+        "module {index} at {},{},{}: {} dir={} target={target}{at}{range}{fling}{breaker}{detect}{template}{distributor}{player}{items}{regulate}{augments} filter {mode} {list}",
         pos[0],
         pos[1],
         pos[2],
@@ -3116,7 +3446,7 @@ pub(crate) fn declare_commands(commands: &mut Vec<Command>) {
 /// player-chosen coordinates — and `install`/`upgrade`/`augment` add to it with no
 /// item cost — so they are gamemaster tools (level 2), as `/data` is; `info` is a
 /// readout.
-pub(crate) fn usages() -> [(&'static str, u8); 16] {
+pub(crate) fn usages() -> [(&'static str, u8); 17] {
     [
         ("modularrouters info <pos:block_pos>", 0),
         (
@@ -3174,6 +3504,10 @@ pub(crate) fn usages() -> [(&'static str, u8); 16] {
         ),
         (
             "modularrouters distributor <pos:block_pos> <slot:integer> <strategy:word> <direction:word>",
+            2,
+        ),
+        (
+            "modularrouters player <pos:block_pos> <slot:integer> <direction:word> <section:word>",
             2,
         ),
     ]
@@ -3387,6 +3721,18 @@ pub(crate) fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEv
             let line = set_distributor(host, level, pos, slot, strategy, direction);
             say(host, &line);
         }
+        ["player"] => {
+            let (Some(slot), Some(direction), Some(section)) = (
+                integer(invocation, "slot"),
+                word(invocation, "direction"),
+                word(invocation, "section"),
+            ) else {
+                say(host, USAGE);
+                return Flow::Cancel;
+            };
+            let line = set_player(host, level, pos, slot, direction, section);
+            say(host, &line);
+        }
         _ => say(host, USAGE),
     }
     Flow::Cancel
@@ -3410,12 +3756,20 @@ fn install(
             ModuleKind::SENDER
         );
     }
+    // As in the click install: a player module installed by command binds
+    // the command's player as its owner.
+    let acting_owner = host.players().acting_player().map(|player| player.uuid());
     let installed = edit_router(host, level, pos, |nbt| {
         let mut modules = read_modules(nbt);
         if slot >= MODULE_SLOTS || slot > modules.len() {
             return false;
         }
         let module = Module::new(ModuleKind::of(&item), Relative::None, Filter::any());
+        let module = if matches!(module.kind, ModuleKind::Player) {
+            module.with_player(PlayerSettings::DEFAULT, acting_owner)
+        } else {
+            module
+        };
         if slot == modules.len() {
             modules.push(module);
         } else {
@@ -3685,6 +4039,48 @@ fn set_distributor(
     }
 }
 
+/// `/modularrouters player <pos> <slot> <to_router|from_router> <section>`:
+/// the module screen's direction and section fields for a Player Module.
+/// The owner stays the one bound at install (upstream binds it by
+/// sneak-using the item; this port binds the installer, see `install`).
+fn set_player(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    slot: i32,
+    direction: &str,
+    section: &str,
+) -> String {
+    let Ok(slot) = usize::try_from(slot) else {
+        return "Usage: /modularrouters player <x> <y> <z> <slot> <to_router|from_router> <section>"
+            .to_string();
+    };
+    let Some(settings) = PlayerSettings::from_names(direction, section) else {
+        return "Unknown player settings: to_router or from_router, and main, main_no_hotbar, armor, offhand or ender"
+            .to_string();
+    };
+    let mut refused = false;
+    let applied = edit_module(host, level, pos, slot, |module| {
+        if !matches!(module.kind, ModuleKind::Player) {
+            refused = true;
+            return false;
+        }
+        module.set_player_settings(settings);
+        true
+    });
+    if applied {
+        format!(
+            "Modular Router: slot {slot} player {} {}",
+            settings.direction_name(),
+            settings.section.name()
+        )
+    } else if refused {
+        format!("Modular Router: the module in slot {slot} is not a player module")
+    } else {
+        "Modular Router: no module in that slot".to_string()
+    }
+}
+
 /// `/modularrouters target <pos> <add|remove> <speed|stack>`: the router
 /// screen's five upgrade slots, for a player without the screen.
 fn set_upgrade(
@@ -3860,8 +4256,9 @@ fn set_regulation(
     let mut had_augment = false;
     let applied = edit_module(host, level, pos, slot, |module| {
         found = true;
-        what = if module.kind.is_sender()
-            && !(matches!(module.kind, ModuleKind::Distributor) && module.distributor().pulling)
+        what = if (module.kind.is_sender()
+            && !(matches!(module.kind, ModuleKind::Distributor) && module.distributor().pulling))
+            || (matches!(module.kind, ModuleKind::Player) && !module.player_settings().to_router)
         {
             // A sender's amount is the floor it tops its target up to… (a
             // distributor pulling is a puller here: its amount is what it
@@ -4166,7 +4563,7 @@ mod tests {
     #[test]
     fn the_readout_is_open_and_every_mutation_is_operator_gated() {
         let usages = usages();
-        assert_eq!(usages.len(), 16);
+        assert_eq!(usages.len(), 17);
         for (usage, level) in usages {
             let expected = if usage.contains(" info ") { 0 } else { 2 };
             assert_eq!(level, expected, "{usage}");
@@ -5283,5 +5680,65 @@ mod tests {
             read[0].targets().len(),
             crate::runtime::DISTRIBUTOR_MAX_TARGETS
         );
+    }
+
+    #[test]
+    fn a_player_module_line_names_its_owner_and_settings() {
+        // The module screen's owner profile and direction/section buttons
+        // have no GUI here; the readout is their stand-in.
+        use crate::runtime::{PlayerSection, PlayerSettings};
+        let owner: u128 = 0x1234_5678_9abc_def0_1234_5678_9abc_def0;
+        let module = Module::new(ModuleKind::Player, Relative::None, Filter::any()).with_player(
+            PlayerSettings::new(false, PlayerSection::Offhand),
+            Some(owner),
+        );
+        let lines = describe([381, 100, 0], Facing::North, false, &[module], None, 0, 0);
+        assert_eq!(
+            lines[1],
+            "module 0 at 381,100,0: modularrouters:player_module dir=none target=none \
+             player=from_router/offhand owner=12345678-9abc-def0-1234-56789abcdef0 \
+             filter blacklist none"
+        );
+        // An unbound module names no owner and runs nowhere (upstream's
+        // `shouldExecute` is false while its profile is null).
+        let unbound = Module::new(ModuleKind::Player, Relative::None, Filter::any());
+        let lines = describe([384, 100, 0], Facing::North, false, &[unbound], None, 0, 0);
+        assert_eq!(
+            lines[1],
+            "module 0 at 384,100,0: modularrouters:player_module dir=none target=none \
+             player=to_router/main owner=none filter blacklist none"
+        );
+    }
+
+    #[test]
+    fn a_player_modules_owner_and_settings_survive_the_save() {
+        // The owner profile and settings ride beside `dir` and `filter` in the
+        // module entry (`Player`): upstream keeps them in the module item's
+        // OWNER/PLAYER_SETTINGS components.
+        use crate::runtime::{PlayerSection, PlayerSettings};
+        let owner: u128 = 0x1234_5678_9abc_def0_1234_5678_9abc_def0;
+        let module = Module::new(ModuleKind::Player, Relative::None, Filter::any()).with_player(
+            PlayerSettings::new(false, PlayerSection::Ender),
+            Some(owner),
+        );
+        let mut nbt = Compound::new();
+        write_modules(&mut nbt, std::slice::from_ref(&module));
+        let read = read_modules(&nbt);
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].kind, ModuleKind::Player);
+        assert_eq!(read[0].player_owner(), Some(owner));
+        assert_eq!(
+            read[0].player_settings(),
+            PlayerSettings::new(false, PlayerSection::Ender)
+        );
+        // An entry with no Player compound reads as the default settings and
+        // no owner, beside the fields it does carry.
+        let mut entry = Compound::new();
+        entry.insert(MODULE_ITEM.into(), Tag::String(ModuleKind::PLAYER.into()));
+        let mut nbt = Compound::new();
+        nbt.insert(KEY_MODULES.into(), Tag::List(vec![Tag::Compound(entry)]));
+        let read = read_modules(&nbt);
+        assert_eq!(read[0].player_owner(), None);
+        assert_eq!(read[0].player_settings(), PlayerSettings::DEFAULT);
     }
 }

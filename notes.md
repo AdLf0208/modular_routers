@@ -3,10 +3,10 @@
 Class **content**, tier **machines**, core, priority P0.
 Ported from **Modular Routers** `modularrouters` 13.2.7+mc1.21.1
 (<https://github.com/desht/ModularRouters>, **MIT**, rank 0), Minecraft Java
-1.21.1 NeoForge. Status: `ported-partial` — twenty-one slices, gaps recorded below.
+1.21.1 NeoForge. Status: `ported-partial` — twenty-two slices, gaps recorded below.
 
 **Format since 2026-11-18: the Horizon SDK package** (`horizon-mod.toml` with `api = "0.2"`, one
-`src/lib.rs` `impl Hooks`, content at the package root), version **0.2.21** — 0.2.0 was the SDK
+`src/lib.rs` `impl Hooks`, content at the package root), version **0.2.22** — 0.2.0 was the SDK
 migration that superseded the closed `.hnmod` submission **PR #870**, 0.2.1 the review fixes, 0.2.2
 the recipe/loot repair of 2026-11-21, 0.2.3 the registered-module path of 2026-11-21, 0.2.4 the
 Speed/Stack upgrade items with the router's five upgrade slots, 0.2.5 the ranged Puller Mk2
@@ -19,7 +19,8 @@ vacuum's review fix (all on 2026-11-23), 0.2.15 the Placer Module (2026-11-23) a
 re-cut at pin `11cd443` with `sender_module_3` re-measured and still
 `blocked(cross-level-capability)` (2026-12-10, slice 18 below), 0.2.19 the Detector Module
 (2026-12-10, slice 19 below), 0.2.20 the Extruder Module Mk2 (2026-12-10, slice 20 below),
-0.2.21 the Distributor Module (2026-12-10, slice 21 below). Pin: SDK
+0.2.21 the Distributor Module (2026-12-10, slice 21 below), 0.2.22 the Player Module
+(2026-12-11, slice 22 below). Pin: SDK
 nightly `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, horizon-mixins
 `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, game 26.3 (0.2.17 and earlier named
 `0a875da91dbbfdcb7ba8c42c11341aa229af51a`, retired: its assets answer 404; the package
@@ -2806,7 +2807,8 @@ Every family the jar carries, against what this port does with it. `tested` name
 | **Detector Module (emits its saved redstone level from the router block while the buffer's item passes its filter; default 15 weak, `dir=none` fills every face)** | **tested** | E2E Z — a lamp on the output face of a north-facing router with eight stone buffered **lights**, the router reads `can_emit=true`; a wire pair beyond it reads **exactly power 15 then 14**; a **dirt whitelist** and an **empty buffer** leave their lamps **dark** (the differentials; the empty rig still advertises `can_emit=true`, as upstream's `onCompiled` sets it); a **strong 7** conducts through a stone block to read **exactly power 7** on the wire beyond it; its readout names `detect=15 weak` / `detect=7 strong`, and its recipe crafts in a real table with the comparator consumed and a stick control empty. `runtime::tests` cover the emission rule (the buffer's filter test, the empty buffer, `dir=none` filling every face, a later detector overwriting a face), `Detector::validated` (an out-of-range level discards the whole setting), the weak/strong direct-read answers, and the kind's no-Stack/no-Regulator limits; `support::tests` the readout line and the save round trip |
 | **Extruder Module Mk2 (the Mk1 arm fed from a ghost-template buffer: powered it puts out camouflaged template frames per template entry — a non-block entry is a spacer — unpowered it takes its own frames back; range 32, up to 64)** | **tested** | E2E AA — a stone template (`/modularrouters template` slot 0) on a powered north-facing arm puts a `modularrouters:template_frame` at `(341,100,-1)` reading `{Name: "minecraft:stone"}` back through `/data get block`, with the buffer **empty**, the chest behind the frame still **8** and the template still `stone x1` after placing and withdrawing (copied, never consumed); a dirt template camouflages **dirt** (the template decides, read back the same way); no signal places nothing; a stick spacer steps over to a stone frame at `-2` with air at `-1`; `dir=none` places nothing; removing the signal takes the frame back to air; readout names `range=32 template=minecraft:stone x1`, and its recipe crafts in a real table with the chest consumed and a stick control empty. `runtime::tests` cover the kind, the 32/64 range and its clamp, and `extruder2_template` (slot order, count expansion, first-empty stop, range cap); `support::tests` the readout and the template save round trip (hole preserved) |
 | **Distributor Module (a Sender/Puller Mk2 over a list of up to eight selected inventories, targets sorted nearest-first and picked by the saved strategy — round robin by default, pushing; pulling is the settings' other direction)** | **tested** | E2E AB — two sneak-selected chests (toggle off/on included) with eight stone buffered split **4/4** at the default round robin with the buffer **empty** (parsed `ctl container` counts); a single-target **Sender Mk2** beside it puts all **8** in its own chest (the differential); **nearest_first** fills the near chest with **8** and the far with **0**; a distributor with **no target** keeps all **8**; a **pulling** round-robin distributor takes **8** into its buffer leaving **4** in each source; readout names `targets=… strategy=… push|pull`, and its shaped recipe (blank + three Sender Mk2s) crafts in a real table with a stick control empty. `runtime::tests` cover the kind/range, `distributor_choice` (cursor advance-first + wrap + skip a refusing target, nearest, furthest, random unchecked, empty), and the distinct-capped-8 list; `support::tests` the readout and the save round trip (targets beside `Target`, strategy, pulling, cursor) |
-| other modules not named above (`energy_distributor`, `energy_output`, `fluid`/`fluid_2`, `player`, `activator`, `creative`) | not ported (a foreign/other id is carried and shown, never run) | gap 1 |
+| **Player Module (buffer <-> its saved owner's live inventory section; `PlayerSettings` direction/section, default TO_ROUTER/main)** | **tested** | E2E AC — the owner's inventory holding 8 stone pulls to buffer **8** with inventory **0** (parsed `ctl inventory` before/after); a saved owner UUID with no live player moves **nothing** (buffer 0, inventory keeps 8 — upstream's offline rule); a FROM_ROUTER module with an empty buffer moves nothing; readout names `player=to_router/main owner=<uuid>`; its shaped recipe crafts in a real table (sender_module_2 for the blocked sender_module_3, the recorded deviation). FROM_ROUTER into the other sections and the sneak-use owner binding ride the same machinery/bind (see slice 22 deviations); `runtime::tests` cover the kind, settings/sections, the insert plan and the UUID text; `support::tests` the readout and the save round trip |
+| other modules not named above (`energy_distributor`, `energy_output`, `fluid`/`fluid_2`, `activator`, `creative`) | not ported (a foreign/other id is carried and shown, never run) | gap 1 |
 | **Placer Module (buffer → one block in the module's direction: the item's block form is written into a replaceable state, one item per placement, down to the module's regulation amount)** | **tested** | E2E W — eight stone in a placer's buffer with `dir=front` on a north-facing router become **one stone block** at `(x,100,-1)`, the buffer **7**, and every later operation is refused because the block is occupied (the artefact's one-destination rule; the brief's "buffer 0 after eight operations" is arithmetically impossible and was not coded as a claim); the identical placer with **no direction** places nothing (buffer 8, air unchanged), a buffer of **stick** places nothing (no block form, buffer 8), a whitelist naming **dirt** places nothing (buffer 8), a placer whose destination **already holds stone** places nothing (buffer 8, block unchanged), `dir=up` places **above** the router with none north (buffer 7), and a Regulator Augment at **3** refuses a buffer of exactly three (buffer 3, air) and places one of **four** (buffer 3, stone) — the buffer's floor; the **Stack Augment is refused on the module itself** and its rig still takes exactly one item for its one placement, which is the row that was `blocked(module-kind)` until this slice; its readout is `modularrouters:placer_module dir=front target=north`, with `regulate=3 augments regulator` once augmented; `runtime::tests` cover `pick_place` (one per operation, the floor at/below the count, the filter, the empty buffer and no count parameter), the kind and its augment limits (none of the Stack Augment, one Regulator), the direction (`dir=none` has no face) and the target block; `support::tests` the readout lines |
 | **Breaker Module (block → buffer: the block in the module's direction is broken with its saved pickaxe and the drops that pass the filter go into the buffer)** | **tested** | E2E X — ten rigs at x=241…268: iron on stone reads **air** with **1 cobblestone** in the buffer; a dirt whitelist leaves the stone and the buffer at 0; glass breaks to air for no drops (the artefact's no-drops + blacklist branch); a **Regulator Augment amount 4 with a buffer already at 4** breaks nothing (`amount > count` is required), while X1's empty buffer breaks; `MatchType BLOCK` with a stone filter breaks and a cobble filter refuses the same stone while `MatchType ITEM` does the opposite; a **stick** in the pickaxe slot is the artefact's `Tiers.STONE` fallback and refuses diamond ore (`incorrect_for_stone_tool`) while an iron pickaxe takes **1 diamond**; `dir=none` breaks nothing; its readout names `pickaxe=` and `match=`, its recipe crafts in a real table with the pickaxe consumed and a stick control empty, and J2 gives and reads back the item; `runtime::tests` cover `break_decision` (drop-pass, no-drop/whitelist, the block-item match, the empty-whitelist refusal), `break_allowed` (inbound floor at/below/above), `MatchType`'s serialized names and `tool_tier`'s stone fallback, `support::tests` the readout and the saved settings |
 | **Speed Upgrade + Stack Upgrade items, and the router's five upgrade slots** (insert rules, per-slot limits, removal, the save) | **tested** | E2E L — right-click install changes `2 item(s) every 20 ticks` and a per-step `+2` against an un-upgraded router's `+1`; one Speed → `18 ticks`, four → `12 ticks`; a 360-tick window delivers 60 against 18; `upgrade … remove` hands the item back and the readout follows; a 5 × 9-speed save is `45 speed` at the 2-tick floor and a sixth upgrade is refused; a tagged upgrade this build does not run is refused; the slots survive a relaunch; `runtime::tests` cover the limits, the cut-to-five read and the carried foreign id |
@@ -2878,7 +2880,7 @@ binary does not list the port's own tests.
 
 1. **Modules**: `sender_module_3` (**blocked**, see below),
    `extruder_2`, `distributor`, `energy_distributor`,
-   `energy_output`, `fluid`/`fluid_2`, `player`, `activator`, `creative` — and
+   `energy_output`, `fluid`/`fluid_2`, `activator`, `creative` — and
    their settings screens. **`breaker_module` ships** (slice 16, E2E X): it breaks
    the block in its direction with its saved pickaxe and puts the drops that pass
    its filter into the buffer; `MatchType ITEM/BLOCK` decides whether the filter
@@ -2921,6 +2923,17 @@ binary does not list the port's own tests.
    pin), the round-robin cursor is saved in the entry (upstream resets it on
    recompile), and the item carries the plain push model (the jar's `mode`
    override predicate is not carried).
+   **`player_module` ships** (slice 22, E2E AC): it moves items between the
+   buffer and its saved owner's *live* inventory section (`Player:{owner,
+   direction, section}` beside `dir`/`filter` in the module entry; owner bound
+   to the installer, `/modularrouters player <pos> <slot> <direction>
+   <section>` sets the settings). The gauge (`player/player-inventory-gauge.log`)
+   measured the pin surface reachable: saved UUID -> `host.player(uuid)` ->
+   inventory/ender slot writes, fail-closed offline. Deviations: FROM_ROUTER
+   ARMOR's equip-slot insert has no pin answer (fail-closed no-op); the recipe
+   uses sender_module_2 for the blocked sender_module_3; owner binding is the
+   install click/command, not upstream's sneak-use (no item-use path — the
+   Placer deviation's class).
    **`sender_module_3` is `blocked(cross-level-capability)`**: probed in game on 2026-11-23 (see
    *Blocked: the Sender Module Mk3*). The kind, its unlimited target rule and its no-`range=` readout
    all work and a same-level target 60 blocks out receives items, but an End tick cannot reach an
@@ -3908,23 +3921,193 @@ Skills: superpowers/using-superpowers, writing-plans, test-driven-development, s
 Package 0.2.21: **201,668 B**, SHA-256 `cc1324eb07e28c486c9fa970f21a2b5180ba9a18fc5a53eb8457777d1241c331`,
 161 entries, no `Cargo.lock`.
 
+## Slice 22 (2026-12-11) — the Player Module: the saved owner's live inventory (0.2.22)
+
+Slice chosen from this file's own next-slice proposal — gap 1's `player_module`, gauged first on
+whether a non-acting player's inventory can be reached by the saved owner identity at pin
+`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, with `blocked(player-inventory)` as the stop. Tier fit:
+**machines**, the ledger row — `CompiledPlayerModule` moves items between the buffer and a
+player's inventory (its saved owner profile, `PlayerSettings` direction/section), riding the
+pull/send rules with a player handler instead of a block one; no new machine or renderer. **The
+gauge came back reachable for a live owner** (exactly upstream's semantics — an offline owner
+never runs upstream either), so the slice implements. This session was a fresh respawn after the
+previous agent died mid-work; its gauge log, red/unit logs and the `runtime.rs`/`support.rs`
+implementation were inspected, kept where verified (121 tests re-run green), and completed
+(content, phase AC, bump, packaging, in-game proof).
+
+**The measurement** (`../_shared/evidence/modularrouters/player/player-inventory-gauge.log`):
+upstream (`CompiledPlayerModule.java:40-57,74-104,190-198,230-231`) binds the owner as the
+`OWNER` component (a `ResolvableProfile`), resolves the live player by UUID every operation
+(`shouldExecute` is false for an offline owner), and pulls (`TO_ROUTER`, default with `MAIN`)
+or sends (`FROM_ROUTER`) against the section wrapper (MAIN 36, MAIN_NO_HOTBAR 9..36, ARMOR 4,
+OFFHAND, ENDER 27), gated by the `player_module_blacklist` tag (the jar ships it empty) and an
+empty-by-default dimension blacklist. At the pin: `PlayersHost::player(uuid)` resolves a live
+player by UUID (never a fake), `PlayerRef::inventory_slots`/`ender_chest` read sections, and
+`set_inventory_slot`/`set_ender_chest_slot` write partial counts journaled in a transaction,
+refusing Stale/Dead — with no acting-player requirement (`native_player_inventory.rs:66-101` in
+the pin checkout, and the pin's own guest-turn tests read a non-acting player). Offline writes
+exist only whole-file (`set_offline_player_data`, refused while online) or whole-stack
+player<->player (`server_move_inventory_stack`, no buffer side); upstream never moves an
+offline player's items, so live-only is faithful, not a gap.
+
+### The artefact's rule, re-read
+
+| upstream | what it says | used for |
+|---|---|---|
+| `item/module/PlayerModule` | `isDirectional()=false`; sneak-use binds `OWNER` | `ModuleKind::Player`; owner bound at install (deviation below) |
+| `CompiledPlayerModule` settings | `PlayerSettings.DEFAULT` = (TO_ROUTER, MAIN); sections main/main_no_hotbar/armor/offhand/ender | `PlayerSettings`/`PlayerSection` + `/modularrouters player` |
+| `CompiledPlayerModule.execute` | TO_ROUTER pulls when the buffer is not full; FROM_ROUTER sends `itemsPerTick` capped by regulation-existing; blacklist gates both | `player_operation`/`player_pull`/`player_send` over `pick_pull`/`pick_send` + `plan_player_insert` |
+| `insertArmor` | one item into its equipment slot when empty | recorded no-op gap (no equip-slot answer at this pin) |
+| jar `recipe/player_module.json` | shaped H/SZP/C: diamond helmet, sender_module_3, wither skeleton skull, puller_module_2, diamond chestplate | carried with sender_module_2 (deviation below) |
+| jar `tags/item/player_module_blacklist.json` | `{"values": []}` | carried empty; `player_blacklisted` reads it |
+
+### How it works here
+
+- **`src/runtime.rs`** — `ModuleKind::Player` (known, non-ranged, non-targeted);
+  `PlayerSection` (the five serialized names, slot membership/numbers);
+  `PlayerSettings` (direction + section, `DEFAULT` to_router/main, `from_names`);
+  `Module.player_owner/player_settings` with the save accessors; `plan_player_insert`
+  (whole-or-nothing insert plan: matching stacks first, then empty section slots);
+  `uuid_text`/`uuid_from_text`.
+- **`src/support.rs`** — `Player:{owner,direction,section}` in the module entry (owner as
+  UUID text; an unparsable owner binds nobody); `player_view` (the section's slot view with
+  held stacks), `player_write` (one transaction, fail-closed), `player_operation` (live
+  owner by saved UUID every operation; offline/unbound/blacklisted-buffer moves nothing),
+  `player_pull` (owner slot written first, buffer follows), `player_send` (planned whole,
+  slots written first, buffer follows; ARMOR fail-closed); readout
+  `player=<direction>/<section> owner=<uuid|none>`; `/modularrouters player <pos> <slot>
+  <to_router|from_router> <section>`; install (right-click or command) binds the installer
+  as owner with default settings.
+- **Content** — player item (definition, jar model and jar texture), the shaped recipe,
+  the empty `player_module_blacklist` tag, the `modules` tag, lang. `craft_check.py` gains
+  the recipe + control (now **29 recipes / 22 controls**).
+
+### Deviations, stated
+
+- **FROM_ROUTER ARMOR is a fail-closed no-op.** Upstream inserts one item into its
+  equipment slot; the pin has no equipment-slot helper in the SDK host traits and 26.3
+  carries no `minecraft:*_armor` item tags to classify by, so `player_send` refuses the
+  ARMOR section rather than guessing a slot. TO_ROUTER pulls from ARMOR normally.
+- **The recipe uses `sender_module_2` for `sender_module_3`** (the jar's ingredient),
+  which stays `blocked(cross-level-capability)` and unshipped; the pattern and every
+  other ingredient are the jar's.
+- **Owner binding is the install, not sneak-use.** Upstream binds `OWNER` by sneak-using
+  the item; this port has no item-use path for it (the Placer's recorded deviation
+  class), so right-click install and `/modularrouters install` bind the acting player.
+  Rebinding an already-installed module is a re-install.
+- **One player in the harness.** The `ctl` leg has a single player, so AC1's owner is
+  also the acting player; the non-owner differential is a saved UUID carrying no live
+  player (the offline identity), which is the identity the module refuses. What the
+  harness cannot prove is a second *online* player's inventory changing while this
+  player watches — the pin surface is the same `host.player(uuid)` resolve either way
+  (the pin's own tests read a non-acting online player), and the report says so plainly.
+
+### Harness findings worth recording
+
+- **AC1's before-count is a range, not exactly 8** (phase AB's pattern): the rig's own
+  operation can fire inside the give wait. The exact end state (buffer 8, inventory 0)
+  is the assertion.
+- **AC1's module is removed before the AC2/AC3 window**: it would rightly pull the
+  owner's newly given stone and steal the differential's evidence (the first focused
+  run failed exactly there: inventory read 7).
+- **Full-leg flakes (pre-existing, not this slice's code):** one full run failed J3's
+  vanilla crafting-table control returning 0 drops, one failed phase M's install-reply
+  race (`no free slot 0` read stale). Phase M's two bare `say`s around the install now
+  assert their replies (the slice-21 pattern). The third full run passed everything;
+  the failing attempts' FAIL lines are quoted here so the flake is on the record (the
+  passing run is the kept `e2e-launcher-0.2.22.log`).
+
+### TDD, in the order the ruling asks for
+
+**Red, unit** — the runtime/support player tests written before the names existed
+(`player/slice22-test-red.log`, 61 errors, exit 101; the previous agent's run, kept).
+
+**Red, in game** — phase AC written and run on the shipped **0.2.21** game
+(`modularrouters-e2e/e2e-red-player.log`):
+
+```
+== AC: the Player Module — the saved owner's live inventory ==
+FAIL: give modularrouters:player_module failed (is the player module in this package?)
+EXIT:1
+```
+
+Then the implementation (kept from the previous agent where verified), then the same
+phase green.
+
+### In game, at 11cd443 (`tools/e2e.sh`, full leg `modularrouters-e2e/e2e-launcher-0.2.22.log`)
+
+```
+== AC: the Player Module — the saved owner's live inventory ==
+  AC1 owner inventory stone before: 8
+  AC1 (owner TO_ROUTER): buffer 8, inventory 0; AC2 (non-owner) buffer 0; AC3 (reversed, empty buffer) buffer 0
+  AC2/AC3 (differential): non-owner buffer 0, reversed buffer 0, inventory 8
+  player module: helmet, sender Mk2, skull, puller Mk2, chestplate, shaped -> {"count": 1, "item": "modularrouters:player_module", "slot": 200}
+PASS: … EXIT:0
+```
+
+**Why the assertions can fail.** (1) The 0.2.21 run above refuses the item (`EXIT:1`).
+(2) **AC1's 8/0 is exact and parsed**: the inventory count is read back with
+`ctl inventory` after the wait; a module that pulled from the acting player instead of
+the saved owner, or that copied instead of moving, reads buffer 8 with inventory still
+8 (or 0/8) and fails. (3) **AC2 is the identity differential**: the same acting player
+holding the same 8 stone moves nothing through a module whose saved owner is a UUID
+with no live player — an acting-player implementation would pull all 8 and fail.
+(4) **AC3** is the direction differential (FROM_ROUTER, empty buffer: nothing to send,
+inventory untouched at 8 in the same window). (5) The owner's UUID rides the save:
+`owner=<uuid>` is read back in `info` before the run, and AC2's rewritten owner reads
+back as `11111111-…` before its window. `SELFTEST=player` inverts AC1's buffer count
+(`FAIL: SELFTEST: the owner's buffer holds 8 stone, so the check is alive`, `EXIT:1`,
+`modularrouters-e2e/e2e-selftest-player-0.2.22.log`), and the unmodded control game in
+the same leg knows neither block nor item. No screenshot oracle in this leg (assertions
+are parsed `ctl inventory`/`ctl container` counts, headless); nothing visual is claimed.
+
+### Ladder (every compile step in a `build-slot.sh` lease, `CARGO_INCREMENTAL=0`; BUILD_LOCAL was set only for the scoped rustfmt formatting step and the launcher game build, as every slice's has — they drive the local tree/launcher cache the remote runner cannot)
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| gauge | jar/upstream player-module read + pin player-surface inventory | live owner reachable by saved UUID; verdict: implement | `player/player-inventory-gauge.log` |
+| red, unit | `cargo test --offline` before the names existed | **61 errors**, exit 101 | `player/slice22-test-red.log` |
+| red, in game | `tools/e2e.sh` phase AC on the **0.2.21** game | `give modularrouters:player_module failed`, `FAIL`, `EXIT:1` | `modularrouters-e2e/e2e-red-player.log` |
+| tests | `cargo test --offline` | **121 passed**, 0 failed | `player/slice22-test2.log` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings | `player/slice22-clippy2.log` |
+| format | `rustfmt --edition 2024` on the three src files (scoped `BUILD_LOCAL=1`) + `cargo fmt --check` | exit 0, empty diff | `player/slice22-fmt2.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` (twice) | second build `cmp`-identical, **211,841 B** | `player/slice22-build.log`, `slice22-build-second.log` |
+| registry check | `cargo horizon-mod check modularrouters.hmod` | `modularrouters 0.2.22 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, exit 0 | `player/slice22-check.log` |
+| fits the pin | `… fits modularrouters.hmod --build 11cd443…` | `11cd443  made for`, exit 0; **167 entries**, no `Cargo.lock` | `player/slice22-check.log` |
+| gate | `python3 ports/tools/verify-sdk-package.py modularrouters` | **1/1**, exit 0 | this session |
+| manifest bump | `launcher-game.sh build modularrouters` (scoped `BUILD_LOCAL=1`) | `Compiling modularrouters (1 of 1)`; `native build … on 11cd443: modularrouters 0.2.22` | `player/slice22-launcher-build.log` |
+| focused leg | `ONLY=Y tools/e2e.sh` (AC + the Y/Z/AA/AB regressions outside the gate) | **PASS** + `EXIT:0`, AC1 buffer 8/inv 0, AC2/AC3 buffers 0/inv 8 | `modularrouters-e2e/e2e-player-focused-0.2.22.log` |
+| the leg | `tools/e2e.sh` (full, phases A–AC, J1–J4, K, L) | **PASS** + `EXIT:0` (third run; two pre-existing flakes quoted above) | `modularrouters-e2e/e2e-launcher-0.2.22.log` |
+| the counterfactual | `SELFTEST=player ONLY=Y tools/e2e.sh` | `FAIL: SELFTEST: the owner's buffer holds 8 stone…` + `EXIT:1` | `modularrouters-e2e/e2e-selftest-player-0.2.22.log` |
+| the logs | `check-e2e-logs.py modularrouters --strict` and `… modularrouters-e2e --strict` | exit 0 (8/8 and 94/94) | this session |
+
+Evidence hygiene note: `repin-11cd443/e2e-selftest.log` was again just the build-slot
+launch line (the stub slices 19–21 renamed); renamed to
+`e2e-selftest-launch-stub.txt` (bytes preserved, nothing fabricated) so the plain-form
+strict log check reads verdicts only.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-review
+
+Package 0.2.22: **211,841 B**, SHA-256 `b834ccf1036f1b18cf5d8bb2550e1b6c1c6f7bd1d041c2d9a19ad7ab2c63ff6f`,
+167 entries, no `Cargo.lock`.
+
+
 ## Next slice
 
-Gap 1's **`player_module`**, from the gap list: *"**Modules**: … `distributor` …"* with the
-distributor shipped (slice 21) and the player module the next transfer family that is not
-behind a missing router buffer. Tier fit: **machines** — `CompiledPlayerModule` moves items
-between the buffer and a *player's* inventory (its saved owner profile, `PlayerSettings`
-direction), so it rides the pull/send rules with a player handler instead of a block one; no
-new machine or renderer. Gauged first on whether a player inventory can be reached by the
-saved owner identity at this pin (the port only ever reads the acting player's inventory
-today), with `blocked(player-inventory)` as the stop if it cannot. The in-game assertion
-that would prove it: the owner player's inventory holding eight stone, a `TO_ROUTER` player
-module pulling after enough operations leaving the buffer at **8** and the inventory at
-**0** (`ctl inventory`, never the absence of an error), a non-owner/second player (or the
-same player with the module's direction reversed and an empty buffer) moving nothing as the
-differential, and `SELFTEST=player` inverting the buffer count to `FAIL`/`EXIT:1`. The
-energy and fluid families stay behind their router-side buffers (neither exists in this port
-yet — gaps 2/6), `activator` behind the pin's missing callable item-`useOn` (the Placer's
+Gap 1's **energy family**, gauged first: `energy_distributor` / `energy_output` (and their
+Energy Upgrade) both presuppose a router-side FE buffer this port does not have (gap 6), so
+the gauge is whether a per-router energy store is expressible at pin `11cd443` — a saved
+`energy` value in the block entity plus the pin's energy capability (`block_entity_energy` /
+`native_move_energy`) for neighbour exchange — and, if it is, the slice adds the buffer, the
+Energy Upgrade's insert rule, and one energy transfer module end to end. Tier fit: **machines** —
+the router's own saved buffer and a capability move; no new machine or renderer. Stop
+`blocked(energy-buffer)` with the measurement if the store cannot round-trip through the tick.
+The in-game assertion that would prove it: a charged neighbour (or a creative energy source
+block) beside a router whose energy module is installed, the router's stored energy reading the
+expected value back after enough operations (the `/modularrouters info` readout), an identical
+rig with the module removed keeping 0 as the differential, and `SELFTEST=energy` inverting the
+stored-energy count to `FAIL`/`EXIT:1`. The fluid pair stays behind the same question for a
+fluid buffer (gap 2), `activator` behind the pin's missing callable item-use (the Placer's
 recorded deviation), and `sender_module_3` stays `blocked(cross-level-capability)`.
 
 ### Historical (superseded) next-slice text

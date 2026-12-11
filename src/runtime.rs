@@ -355,6 +355,9 @@ pub enum ModuleKind {
     /// Puller Mk2) over a *list* of selected blocks, chosen by its saved
     /// distribution strategy.
     Distributor,
+    /// `modularrouters:player_module`: moves items between the buffer and its
+    /// saved owner's live inventory.
+    Player,
     /// A module this port does not implement, carried by its id.
     Registered(String),
 }
@@ -374,6 +377,7 @@ impl ModuleKind {
     pub const EXTRUDER2: &'static str = "modularrouters:extruder_module_2";
     pub const DETECTOR: &'static str = "modularrouters:detector_module";
     pub const DISTRIBUTOR: &'static str = "modularrouters:distributor_module";
+    pub const PLAYER: &'static str = "modularrouters:player_module";
 
     /// The kind an item id names: one of the modules this port runs, or a
     /// registered kind that keeps the id unchanged.
@@ -394,6 +398,7 @@ impl ModuleKind {
             Self::EXTRUDER2 => ModuleKind::Extruder2,
             Self::DETECTOR => ModuleKind::Detector,
             Self::DISTRIBUTOR => ModuleKind::Distributor,
+            Self::PLAYER => ModuleKind::Player,
             other => ModuleKind::Registered(other.to_string()),
         }
     }
@@ -417,6 +422,7 @@ impl ModuleKind {
                 | ModuleKind::Extruder2
                 | ModuleKind::Detector
                 | ModuleKind::Distributor
+                | ModuleKind::Player
         )
     }
 
@@ -460,6 +466,7 @@ impl ModuleKind {
             ModuleKind::Extruder2 => Self::EXTRUDER2,
             ModuleKind::Detector => Self::DETECTOR,
             ModuleKind::Distributor => Self::DISTRIBUTOR,
+            ModuleKind::Player => Self::PLAYER,
             ModuleKind::Registered(item) => item,
         }
     }
@@ -482,6 +489,7 @@ impl ModuleKind {
             | ModuleKind::Placer
             | ModuleKind::Breaker
             | ModuleKind::Detector
+            | ModuleKind::Player
             | ModuleKind::Registered(_) => None,
         }
     }
@@ -503,6 +511,7 @@ impl ModuleKind {
             | ModuleKind::Placer
             | ModuleKind::Breaker
             | ModuleKind::Detector
+            | ModuleKind::Player
             | ModuleKind::Registered(_) => None,
         }
     }
@@ -772,6 +781,159 @@ impl Default for Distributor {
     }
 }
 
+/// `CompiledPlayerModule.Section`: which part of the owner's inventory the
+/// module works on. The names are upstream's serialized forms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayerSection {
+    /// `MAIN`: the 36 main slots (hotbar first).
+    Main,
+    /// `MAIN_NO_HOTBAR`: the main slots past the hotbar (9..36).
+    MainNoHotbar,
+    /// `ARMOR`: feet, legs, chest, head.
+    Armor,
+    /// `OFFHAND`: the off hand alone.
+    Offhand,
+    /// `ENDER`: the 27 ender chest slots, numbered inside that inventory.
+    Ender,
+}
+
+impl PlayerSection {
+    /// The section the name names (`StringRepresentable` name), or `None`.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "main" => Some(Self::Main),
+            "main_no_hotbar" => Some(Self::MainNoHotbar),
+            "armor" => Some(Self::Armor),
+            "offhand" => Some(Self::Offhand),
+            "ender" => Some(Self::Ender),
+            _ => None,
+        }
+    }
+
+    /// The serialized name (`getSerializedName`).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::MainNoHotbar => "main_no_hotbar",
+            Self::Armor => "armor",
+            Self::Offhand => "offhand",
+            Self::Ender => "ender",
+        }
+    }
+
+    /// Whether inventory slot `slot` (the numbers `Inventory` uses: 0..36
+    /// main, 36 feet..40 head, 40 offhand) belongs to this section. The
+    /// ender chest is numbered inside its own inventory, so no inventory
+    /// number belongs to it; its slots come from the ender listing instead.
+    #[must_use]
+    pub const fn contains(self, slot: u32) -> bool {
+        match self {
+            Self::Main => slot < 36,
+            Self::MainNoHotbar => slot >= 9 && slot < 36,
+            Self::Armor => slot >= 36 && slot < 40,
+            Self::Offhand => slot == 40,
+            Self::Ender => false,
+        }
+    }
+
+    /// Every slot number of the section, in its own numbering: the inventory
+    /// numbers for the inventory sections, 0..27 for the ender chest.
+    #[must_use]
+    pub fn slot_numbers(self) -> Vec<u32> {
+        match self {
+            Self::Main => (0..36).collect(),
+            Self::MainNoHotbar => (9..36).collect(),
+            Self::Armor => (36..40).collect(),
+            Self::Offhand => vec![40],
+            Self::Ender => (0..27).collect(),
+        }
+    }
+}
+
+/// `CompiledPlayerModule.PlayerSettings`: the transfer direction and the
+/// inventory section. Upstream keeps one in the module item's
+/// `PLAYER_SETTINGS` component; this port keeps it in the module's saved
+/// entry, beside the owner's UUID (`ModDataComponents.OWNER` upstream).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerSettings {
+    /// `TransferDirection.TO_ROUTER`: pull from the owner into the buffer
+    /// instead of sending the buffer out to the owner.
+    pub to_router: bool,
+    /// `Section`: which of the owner's inventories the module works on.
+    pub section: PlayerSection,
+}
+
+impl PlayerSettings {
+    /// `PlayerSettings.DEFAULT`: pull from the main inventory.
+    pub const DEFAULT: Self = Self {
+        to_router: true,
+        section: PlayerSection::Main,
+    };
+
+    /// A setting naming its two fields.
+    pub const fn new(to_router: bool, section: PlayerSection) -> Self {
+        Self { to_router, section }
+    }
+
+    /// A setting naming its two fields by the words the command and the save
+    /// use (`to_router`/`from_router` and a section name), or `None` when
+    /// either word names nothing.
+    #[must_use]
+    pub fn from_names(direction: &str, section: &str) -> Option<Self> {
+        let to_router = match direction {
+            "to_router" => true,
+            "from_router" => false,
+            _ => return None,
+        };
+        Some(Self::new(to_router, PlayerSection::from_name(section)?))
+    }
+
+    /// The direction word (`TransferDirection`'s serialized name).
+    #[must_use]
+    pub const fn direction_name(self) -> &'static str {
+        if self.to_router {
+            "to_router"
+        } else {
+            "from_router"
+        }
+    }
+}
+
+impl Default for PlayerSettings {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// A UUID as text, hyphenated the way vanilla writes it
+/// (`00000000-0000-0000-0000-000000000000`): the form the module save carries
+/// the player owner's identity in.
+#[must_use]
+pub fn uuid_text(uuid: u128) -> String {
+    let hex = format!("{uuid:032x}");
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+/// The UUID `text` names, hyphenated or bare 32-digit hex, or `None` when it
+/// is not exactly that.
+#[must_use]
+pub fn uuid_from_text(text: &str) -> Option<u128> {
+    let bare: String = text.chars().filter(|ch| *ch != '-').collect();
+    if bare.len() != 32 || !bare.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return None;
+    }
+    u128::from_str_radix(&bare, 16).ok()
+}
+
 /// One ghost slot of an Extruder Mk2's template buffer
 /// (`Extruder2ModuleMenu.TemplateHandler`): an item id and how many copies of
 /// it the arm puts out. Upstream holds a ghost `ItemStack` in the module
@@ -889,6 +1051,13 @@ pub struct Module {
     /// starts from next operation. Upstream holds it in the compiled module
     /// (reset on recompile); this port saves it beside the targets.
     dist_next: usize,
+    /// `PlayerSettings`: a Player Module's direction and inventory section,
+    /// carried by every module and read only by that kind.
+    player_settings: PlayerSettings,
+    /// The Player Module's owner (`ModDataComponents.OWNER` upstream): the
+    /// saved owner's UUID, resolved to a live player each operation. `None`
+    /// — a module nobody bound — runs nowhere, as upstream's null profile.
+    player_owner: Option<u128>,
 }
 
 impl Module {
@@ -907,6 +1076,8 @@ impl Module {
             targets: Vec::new(),
             distributor: Distributor::DEFAULT,
             dist_next: 0,
+            player_settings: PlayerSettings::DEFAULT,
+            player_owner: None,
         }
     }
 
@@ -1077,6 +1248,39 @@ impl Module {
         self.dist_next = next;
     }
 
+    /// A Player Module's saved settings (`PlayerSettings`); the default
+    /// (pull from the main inventory) on every other kind, where they are
+    /// inert.
+    #[must_use]
+    pub fn player_settings(&self) -> PlayerSettings {
+        self.player_settings
+    }
+
+    /// The same module saving `settings` and its bound `owner`.
+    #[must_use]
+    pub fn with_player(mut self, settings: PlayerSettings, owner: Option<u128>) -> Self {
+        self.player_settings = settings;
+        self.player_owner = owner;
+        self
+    }
+
+    /// Set the saved player settings (the module screen's two fields).
+    pub fn set_player_settings(&mut self, settings: PlayerSettings) {
+        self.player_settings = settings;
+    }
+
+    /// The Player Module's bound owner: the UUID whose live inventory it
+    /// works on, or `None` when nobody bound one.
+    #[must_use]
+    pub fn player_owner(&self) -> Option<u128> {
+        self.player_owner
+    }
+
+    /// Bind (or unbind) the owner whose inventory this module works on.
+    pub fn set_player_owner(&mut self, owner: Option<u128>) {
+        self.player_owner = owner;
+    }
+
     /// The same module with `augments` in its slots, each count cut to the limit
     /// this module gives that augment (a saved list can name more of one than it
     /// takes). An augment this port does not run is left as the save wrote it: its
@@ -1173,6 +1377,7 @@ impl Module {
             | ModuleKind::Placer
             | ModuleKind::Breaker
             | ModuleKind::Detector
+            | ModuleKind::Player
             | ModuleKind::Registered(_) => None,
         }
     }
@@ -2050,6 +2255,58 @@ pub fn send_quota(items: u32, amount: u32, existing: u32) -> u32 {
         return items;
     }
     items.min(amount.saturating_sub(existing))
+}
+
+/// Where one FROM_ROUTER player operation puts `want` of `stack`: each slot
+/// of the section it lands in, with the count that slot then holds, filling
+/// matching stacks (same item and components) before empty slots — the order
+/// an `IItemHandler.insertItem` over the section's wrapper follows upstream.
+///
+/// `slots` is what the section currently holds and `section_slots` every slot
+/// number the section has, in that section's own numbering. `None` when the
+/// wanted count does not fit whole, so a refused insert moves nothing; an
+/// empty plan for a wanted count of zero.
+#[must_use]
+pub fn plan_player_insert(
+    slots: &[Slot],
+    section_slots: &[u32],
+    stack: &Stack,
+    want: u32,
+    max_stack: u32,
+) -> Option<Vec<(u32, u32)>> {
+    let mut remaining = want;
+    let mut plan = Vec::new();
+    for slot in slots {
+        if remaining == 0 {
+            break;
+        }
+        if !slot.is(stack) {
+            continue;
+        }
+        let room = max_stack.saturating_sub(slot.count);
+        let put = remaining.min(room);
+        if put > 0 {
+            plan.push((
+                u32::try_from(slot.slot).unwrap_or(u32::MAX),
+                slot.count + put,
+            ));
+            remaining -= put;
+        }
+    }
+    for number in section_slots {
+        if remaining == 0 {
+            break;
+        }
+        if slots.iter().any(|slot| slot.slot as u32 == *number) {
+            continue;
+        }
+        let put = remaining.min(max_stack);
+        if put > 0 {
+            plan.push((*number, put));
+            remaining -= put;
+        }
+    }
+    (remaining == 0).then_some(plan)
 }
 
 /// What one void operation destroys: this many of the buffered stack, never more
@@ -5138,5 +5395,129 @@ mod tests {
         assert_eq!(module.targets().len(), DISTRIBUTOR_MAX_TARGETS - 1);
         assert!(module.add_target(at(-5)));
         assert_eq!(module.targets().len(), DISTRIBUTOR_MAX_TARGETS);
+    }
+
+    #[test]
+    fn a_player_module_is_a_known_kind_that_is_neither_ranged_nor_targeted() {
+        // `PlayerModule` is a plain `ModuleItem` (`isDirectional` false, no
+        // `IRangedModule`): it works on its owner's inventory wherever the
+        // owner stands, so it has no reach and no selected block.
+        let kind = ModuleKind::of(ModuleKind::PLAYER);
+        assert_eq!(kind, ModuleKind::Player);
+        assert_eq!(kind.item(), "modularrouters:player_module");
+        assert!(kind.is_known());
+        assert!(!kind.is_targeted());
+        assert_eq!(kind.base_range(), None);
+        assert_eq!(kind.max_range(), None);
+        // Its operation is an item count both ways: six Stack Augments, one
+        // Regulator (the generic id lists already say so).
+        assert_eq!(kind.stack_augment_limit(), Some(6));
+        assert_eq!(kind.regulator_limit(), Some(1));
+    }
+
+    #[test]
+    fn player_settings_default_to_pulling_the_main_inventory() {
+        // `PlayerSettings.DEFAULT` = (TO_ROUTER, MAIN); the command words are
+        // upstream's serialized names.
+        assert_eq!(
+            PlayerSettings::DEFAULT,
+            PlayerSettings::new(true, PlayerSection::Main)
+        );
+        for (word, section) in [
+            ("main", PlayerSection::Main),
+            ("main_no_hotbar", PlayerSection::MainNoHotbar),
+            ("armor", PlayerSection::Armor),
+            ("offhand", PlayerSection::Offhand),
+            ("ender", PlayerSection::Ender),
+        ] {
+            assert_eq!(PlayerSection::from_name(word), Some(section));
+            assert_eq!(section.name(), word);
+        }
+        assert_eq!(PlayerSection::from_name("pockets"), None);
+        assert_eq!(
+            PlayerSettings::from_names("to_router", "offhand"),
+            Some(PlayerSettings::new(true, PlayerSection::Offhand))
+        );
+        assert_eq!(
+            PlayerSettings::from_names("from_router", "ender"),
+            Some(PlayerSettings::new(false, PlayerSection::Ender))
+        );
+        assert_eq!(PlayerSettings::from_names("sideways", "main"), None);
+        assert_eq!(
+            PlayerSettings::new(true, PlayerSection::Main).direction_name(),
+            "to_router"
+        );
+        assert_eq!(
+            PlayerSettings::new(false, PlayerSection::Main).direction_name(),
+            "from_router"
+        );
+    }
+
+    #[test]
+    fn a_player_section_names_its_inventory_slots() {
+        // `Inventory` slot numbers (`player_inventory_slots`): 0..36 main,
+        // 36..40 feet..head, 40 offhand. The ender chest is numbered inside
+        // its own inventory (0..27), so no inventory number belongs to it.
+        assert!(PlayerSection::Main.contains(0));
+        assert!(PlayerSection::Main.contains(35));
+        assert!(!PlayerSection::Main.contains(36));
+        assert!(!PlayerSection::MainNoHotbar.contains(8));
+        assert!(PlayerSection::MainNoHotbar.contains(9));
+        assert!(PlayerSection::MainNoHotbar.contains(35));
+        assert!(!PlayerSection::MainNoHotbar.contains(36));
+        assert!(PlayerSection::Armor.contains(36));
+        assert!(PlayerSection::Armor.contains(39));
+        assert!(!PlayerSection::Armor.contains(40));
+        assert!(PlayerSection::Offhand.contains(40));
+        assert!(!PlayerSection::Offhand.contains(39));
+        assert!(!PlayerSection::Ender.contains(0));
+        assert!(!PlayerSection::Ender.contains(40));
+    }
+
+    #[test]
+    fn a_player_insert_fills_matching_stacks_before_empty_slots_whole() {
+        // `InvWrapper.insertItem` order upstream: matching stacks first, then
+        // empty slots. The plan must place the whole wanted count or refuse,
+        // so a refused insert moves nothing.
+        let stone = Stack::of("minecraft:stone", 60);
+        let slots = vec![
+            Slot::new(0, "minecraft:stone", 60),
+            Slot::new(1, "minecraft:dirt", 3),
+        ];
+        let section = [0, 1, 2, 3];
+        assert_eq!(
+            plan_player_insert(&slots, &section, &stone, 8, 64),
+            Some(vec![(0, 64), (2, 4)])
+        );
+        assert_eq!(
+            plan_player_insert(&slots, &section, &stone, 2_000, 64),
+            None
+        );
+        // A stack of another resource never merges into the stone slot.
+        let dirt = Stack::of("minecraft:dirt", 1);
+        assert_eq!(
+            plan_player_insert(&slots, &section, &dirt, 63, 64),
+            Some(vec![(1, 64), (2, 2)])
+        );
+        assert_eq!(
+            plan_player_insert(&slots, &section, &stone, 0, 64),
+            Some(vec![])
+        );
+    }
+
+    #[test]
+    fn a_player_owner_uuid_round_trips_through_its_text_form() {
+        // The owner rides in the module save as text (`PlayerSettings`' owner
+        // profile upstream is a UUID + name; the port saves the UUID).
+        let uuid: u128 = 0x1234_5678_9abc_def0_1234_5678_9abc_def0;
+        assert_eq!(uuid_text(uuid), "12345678-9abc-def0-1234-56789abcdef0");
+        assert_eq!(uuid_from_text(&uuid_text(uuid)), Some(uuid));
+        assert_eq!(
+            uuid_from_text("123456789abcdef0123456789abcdef0"),
+            Some(uuid)
+        );
+        assert_eq!(uuid_from_text("not-a-uuid"), None);
+        assert_eq!(uuid_from_text(""), None);
+        assert_eq!(uuid_text(0), "00000000-0000-0000-0000-000000000000");
     }
 }
