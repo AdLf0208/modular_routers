@@ -218,3 +218,19 @@ A module that is not an `IRangedModule` takes no Range augment (`getMaxAugments`
 `/modularrouters augment … add` refuse it with the same reason. The jar's `augment_core` is a plain
 item (not an `AugmentItem`), and the `modularrouters:augments` tag lists all eleven augments — the
 port's carried tag lists the two it runs, as its `modules` and `upgrades` tags list what they run.
+
+## 6. Energy (re-read 2026-12-11 for slice 23)
+
+| file | fact | used for |
+|---|---|---|
+| `config/CommonConfig.java:181-186` | `fePerEnergyUpgrade` default **50,000** FE capacity and `feXferPerEnergyUpgrade` default **1,000** FE/router tick transfer, per Energy Upgrade | `FE_PER_ENERGY_UPGRADE` / `FE_XFER_PER_ENERGY_UPGRADE` |
+| `block/tile/ModularRouterBlockEntity.java` (`RouterEnergyBuffer`, ~1075-1145) | `capacity = 50000·n`, `maxReceive = maxExtract = 1000·n`; charge above a shrunken capacity is stowed as a separate `excess` and drawn back when room returns; saved as `Energy`/`Capacity`/`Excess` under `EnergyBuffer` | `EnergyStore` (`stored`/`excess`, `normalized` stows and restores the same way), saved as `energy`/`energy_excess` |
+| `ModularRouters.java:69-71` | the buffer is registered as `Capabilities.EnergyStorage.BLOCK` (every side) | the router block's `ENERGY` handler (`RouterEnergy`, per-BE via `block_capability_before_game` — the pin's static `ModEnergyBuffer` cannot scale with the upgrade count) |
+| `logic/compiled/CompiledEnergyOutputModule.java` | simulate-extract up to `getEnergyXferRate()`, insert into the adjacent target, deduct only what was accepted; directional (adjacent block), cost default 0 (`CommonConfig` energy costs) | `energy_output_operation` |
+| `logic/compiled/CompiledEnergyDistributorModule.java`; `item/module/EnergyDistributorModule.java` | targeted, range **8/48**, up to **8** targets; send splits `stored/targets`, pull splits `(capacity−stored)/targets`; valid target = holds an energy capability | **not shipped in slice 23** (the store/handler it needs now exists; next energy step) |
+| `item/upgrade/EnergyUpgrade.java:39-41`; `container/handler/UpgradeHandler` (in the BE) | installed stack limit **64**; the same upgrade refused in a second slot, one kind per slot | `ENERGY_PER_SLOT` + the Energy-only one-slot rule in `Upgrades::add` |
+| jar `recipe/energy_output_module.json`, `recipe/energy_upgrade.json` | shaped: output ` R /GBG/ Q ` (blank module), upgrade `QRQ/ B /QGQ` (blank upgrade); G/Q/R are `c:ingots/gold`, `c:gems/quartz`, `c:storage_blocks/redstone` | carried with `minecraft:gold_ingot` / `minecraft:quartz` / `minecraft:redstone_block` standing for the tags |
+
+The patchouli entry also promises energy drawn from an energy item in the item buffer; the
+compiled output class reads only the router buffer, and the item exchange is the BE's
+separate `EnergyDirection` buffer⇄item machinery — not carried (slice 23 deviation).

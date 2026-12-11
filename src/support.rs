@@ -21,25 +21,27 @@ use std::sync::{Mutex, OnceLock};
 use mod_api::{
     BlockEntityPart, BlockEntityTickEvent, BlockEntityTicksEvent, BlockKey, BlockPart,
     BlockSignalEvent, BlockState, BlockUpdateFlags, Capability, Command, CommandArgumentValue,
-    Compound, Direction, Flow, GameMode, Hand, Host, HostBlockStates, HostSide, HostTransaction,
-    ITEMS, Identifier, IsSignalSourceEvent, ItemKey, ItemResource, ItemStack, LevelHost, LevelRef,
-    ModContainer, NeighbourUpdate, PlayerRef, Registrar, ResourceHandler, RightClickBlockEvent,
-    RunModCommandEvent, ServerHost, StateForPlacementEvent, Tag, Text,
+    Compound, Direction, ENERGY, EnergyHandler, Flow, GameMode, Hand, Host, HostBlockStates,
+    HostSide, HostTransaction, ITEMS, Identifier, IsSignalSourceEvent, ItemKey, ItemResource,
+    ItemStack, LevelHost, LevelRef, ModContainer, NeighbourUpdate, PlayerRef, Registrar,
+    ResourceHandler, RightClickBlockEvent, RunModCommandEvent, ServerHost, StateForPlacementEvent,
+    Tag, Text, Transaction,
 };
 
 use crate::runtime::{
     AUGMENT_SLOTS, Augment, AugmentKind, Augments, BUFFER_SLOTS, Break, DEFAULT_PICKAXE,
     DISTRIBUTOR_MAX_TARGETS, Detector, DistributionStrategy, Distributor, Dropped,
-    EXTRUDER1_BASE_RANGE, EXTRUDER2_BASE_RANGE, EXTRUDER2_TEMPLATE_SLOTS, Emission, FACE_COUNT,
-    FACE_NAMES, Face, Facing, Filter, Flinger, MAX_FILTER_ITEMS, MODULE_SLOTS, MatchType, Module,
-    ModuleKind, PlayerSection, PlayerSettings, Pos, Relative, Slot, Stack, Target, TemplateSlot,
-    UPGRADE_SLOTS, Upgrade, UpgradeKind, Upgrades, VacuumOp, break_allowed, break_decision,
-    buffer_after_pull, buffer_after_send, detector_emissions, distributor_choice, drop_point,
-    emission_signal, extruder_break_offset, extruder_place_offset, extruder_should_extend,
-    extruder2_template, face_of_normal, facing_for_placement, facing_of_state, fling_velocity,
-    in_range, is_operation_tick, items_per_operation, parse_pos, phase_of, pick_drop, pick_place,
-    pick_pull, pick_send, pick_void, plan_player_insert, scan_positions, send_quota, side_towards,
-    step, tick_rate, tool_tier, uuid_from_text, uuid_text, vacuum_box, vacuum_centre,
+    EXTRUDER1_BASE_RANGE, EXTRUDER2_BASE_RANGE, EXTRUDER2_TEMPLATE_SLOTS, Emission, EnergyStore,
+    FACE_COUNT, FACE_NAMES, Face, Facing, Filter, Flinger, MAX_FILTER_ITEMS, MODULE_SLOTS,
+    MatchType, Module, ModuleKind, PlayerSection, PlayerSettings, Pos, Relative, Slot, Stack,
+    Target, TemplateSlot, UPGRADE_SLOTS, Upgrade, UpgradeKind, Upgrades, VacuumOp, break_allowed,
+    break_decision, buffer_after_pull, buffer_after_send, detector_emissions, distributor_choice,
+    drop_point, emission_signal, energy_capacity, extruder_break_offset, extruder_place_offset,
+    extruder_should_extend, extruder2_template, face_of_normal, facing_for_placement,
+    facing_of_state, fling_velocity, in_range, is_operation_tick, items_per_operation, parse_pos,
+    phase_of, pick_drop, pick_place, pick_pull, pick_send, pick_void, plan_player_insert,
+    scan_positions, send_quota, side_towards, step, tick_rate, tool_tier, uuid_from_text,
+    uuid_text, vacuum_box, vacuum_centre,
 };
 
 /// The router block (and its item).
@@ -57,6 +59,12 @@ const KEY_MODULES: &str = "Modules";
 /// Upstream's own key for the five upgrade slots (`NBT_UPGRADES`): a list of
 /// `{item, count}` slots, the port's shape for what Java stores as an item list.
 const KEY_UPGRADES: &str = "Upgrades";
+/// The router's FE buffer in its saved compound: upstream keeps it as the
+/// `EnergyBuffer` compound's `Energy`/`Excess` ints (`RouterEnergyBuffer`); this
+/// port keeps the two ints at the top level, beside `Modules`/`Upgrades`, so a
+/// `/data merge block … {energy: …}` can seed a rig the way upstream's save does.
+const KEY_ENERGY: &str = "energy";
+const KEY_ENERGY_EXCESS: &str = "energy_excess";
 /// `CompiledExtruderModule1.NBT_EXTRUDER_DIST`, held in the router's
 /// `getExtensionData()`: how far the Mk1 arm is currently extended **per absolute
 /// facing** (upstream's key is `"ExtruderDist" + facing`). A block entity's saved
@@ -307,6 +315,77 @@ impl BlockEntityPart for RouterEntity {
     }
 }
 
+/// A router's FE buffer as an [`EnergyHandler`]: the router's own saved store,
+/// sized by its installed Energy Upgrades (50,000 FE and 1,000 FE per router
+/// tick each). Stateless apart from where the router stands: every call reads
+/// the saved compound, so a fill from a neighbour and this router's own tick
+/// read the same numbers, and a router out of the world for its own tick
+/// answers nothing (its tick works from its checked view instead).
+struct RouterEnergy {
+    level: LevelRef,
+    pos: Pos,
+}
+
+impl RouterEnergy {
+    /// The router's store and Energy Upgrade count as its save stands, or
+    /// `None` when no router stands here any more.
+    fn view(&self, host: &dyn Host) -> Option<(EnergyStore, u32)> {
+        let entity = host.block_entity(self.level, self.pos)?;
+        let data = entity.data(host)?;
+        let upgrades = read_upgrades(&data).energy();
+        Some((read_energy_store(&data), upgrades))
+    }
+
+    /// Write a store back through the block entity's transactional merge.
+    fn write(&self, host: &mut dyn ServerHost, store: &EnergyStore) -> bool {
+        let Some(entity) = host.block_entity(self.level, self.pos) else {
+            return false;
+        };
+        let mut patch = Compound::new();
+        write_energy_store(&mut patch, store);
+        entity.merge_data(host, patch).unwrap_or(false)
+    }
+}
+
+impl EnergyHandler for RouterEnergy {
+    /// The visible charge (`getEnergyStored`): excess above a shrunken
+    /// capacity does not show.
+    fn amount(&self, host: &mut dyn ServerHost) -> u32 {
+        self.view(&*host)
+            .map_or(0, |(store, upgrades)| store.amount(upgrades))
+    }
+
+    /// 50,000 FE per Energy Upgrade installed.
+    fn capacity(&self, host: &mut dyn ServerHost) -> u32 {
+        self.view(&*host)
+            .map_or(0, |(_, upgrades)| energy_capacity(upgrades))
+    }
+
+    /// `receiveEnergy`: at most the room and 1,000 FE per Energy Upgrade.
+    fn insert(&self, host: &mut dyn ServerHost, _tx: &Transaction, amount: u32) -> u32 {
+        let Some((mut store, upgrades)) = self.view(&*host) else {
+            return 0;
+        };
+        let moved = store.insert(upgrades, amount);
+        if moved == 0 || !self.write(host, &store) {
+            return 0;
+        }
+        moved
+    }
+
+    /// `extractEnergy`: at most the visible charge and the transfer rate.
+    fn extract(&self, host: &mut dyn ServerHost, _tx: &Transaction, amount: u32) -> u32 {
+        let Some((mut store, upgrades)) = self.view(&*host) else {
+            return 0;
+        };
+        let moved = store.extract(upgrades, amount);
+        if moved == 0 || !self.write(host, &store) {
+            return 0;
+        }
+        moved
+    }
+}
+
 /// Declare what the game answers for the router block: its block entity type,
 /// the one-slot container every side reaches, and the Part that gives it a
 /// facing, a tick and the per-tick module run.
@@ -323,6 +402,20 @@ pub(crate) fn declare(r: &mut dyn Registrar) {
         "the router part attaches once: {attached:?}"
     );
     r.block_container(&router, container());
+    // The router's FE buffer as the block's energy capability on every side
+    // (upstream registers `Capabilities.EnergyStorage.BLOCK` for the router's
+    // storage): a neighbour cable or machine fills and drains the same saved
+    // store the Energy Output Module pushes from. The capacity is not the
+    // static `block_energy` declaration's — it is 50,000 FE per installed
+    // Energy Upgrade — so the handler is this port's own, reading the router's
+    // saved upgrades (the `powah` pattern for a per-block-entity handler).
+    r.block_capability_before_game(&ENERGY, &router, |_host, at, _state, entity| {
+        entity?;
+        Some(Box::new(RouterEnergy {
+            level: at.level,
+            pos: at.pos,
+        }) as Box<dyn EnergyHandler>)
+    });
     // The template frame an Extruder Mk2 puts out: its block entity holds the
     // camouflage state, and nothing ticks it (upstream's frame BE has no
     // ticker either — the router writes it when it places the frame).
@@ -913,6 +1006,26 @@ fn write_upgrades(nbt: &mut Compound, upgrades: &Upgrades) {
         })
         .collect();
     nbt.insert(KEY_UPGRADES.into(), Tag::List(entries));
+}
+
+/// The router's FE store as its save carries it (`RouterEnergyBuffer`'s
+/// `Energy`/`Excess`), before any capacity is applied. A missing or negative
+/// field is zero.
+fn read_energy_store(nbt: &Compound) -> EnergyStore {
+    EnergyStore::new(count(nbt, KEY_ENERGY), count(nbt, KEY_ENERGY_EXCESS))
+}
+
+/// Write the FE store back, both ints always present so the capability handler
+/// and the tick read the same save.
+fn write_energy_store(nbt: &mut Compound, store: &EnergyStore) {
+    nbt.insert(
+        KEY_ENERGY.into(),
+        Tag::Int(i32::try_from(store.stored).unwrap_or(i32::MAX)),
+    );
+    nbt.insert(
+        KEY_ENERGY_EXCESS.into(),
+        Tag::Int(i32::try_from(store.excess).unwrap_or(i32::MAX)),
+    );
 }
 
 /// The Mk1 Extruders' current extension, one int per absolute face
@@ -2345,6 +2458,41 @@ fn pull_target(
     pull(host, level, target.pos, side, module, entity, items)
 }
 
+/// One Energy Output operation (`CompiledEnergyOutputModule.execute`): offer
+/// the neighbour in `face` a simulate-extract's worth — the stored charge
+/// capped by the transfer rate — insert what it accepts through its energy
+/// capability, and deduct exactly that from this router's store. No neighbour
+/// handler, no charge moved, no energy created or lost.
+fn energy_output_operation(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    face: usize,
+    store: &mut EnergyStore,
+    upgrades: u32,
+) -> bool {
+    let offer = store.output_offer(upgrades);
+    if offer == 0 {
+        return false;
+    }
+    let Some(handler) = level.capability(
+        host,
+        &ENERGY,
+        step(pos, face),
+        Some(Direction::ALL[face].opposite()),
+    ) else {
+        return false;
+    };
+    let inserted = host
+        .transaction(|host, tx| Ok::<u32, ()>(handler.insert(host, tx, offer)))
+        .unwrap_or(0);
+    if inserted == 0 {
+        return false;
+    }
+    store.extract(upgrades, inserted);
+    true
+}
+
 /// One server tick of one router: on the router's own operation tick, run every
 /// installed module in slot order.
 fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
@@ -2365,6 +2513,10 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
         return;
     }
     let modules = read_modules(&event.entity.nbt);
+    // The router's FE store for this cycle, normalized against the capacity
+    // its Energy Upgrades give it and written back below: every energy module
+    // in the cycle spends from the same numbers, in slot order.
+    let mut energy = read_energy_store(&event.entity.nbt).normalized(upgrades.energy());
     let mut extension = read_extension(&event.entity.nbt);
     let extruder_power = extruder_power(&*host, level, pos, &extension);
     let facing = facing_at(&*host, level, pos);
@@ -2519,6 +2671,17 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
                     ModuleKind::Placer => {
                         place_from_buffer(host, level, step(pos, face), module, &mut event.entity)
                     }
+                    // An energy output pushes FE into the adjacent block its
+                    // direction names (`CompiledEnergyOutputModule`); with no
+                    // direction it has no target, like every directional module.
+                    ModuleKind::EnergyOutput => energy_output_operation(
+                        host,
+                        level,
+                        pos,
+                        face,
+                        &mut energy,
+                        upgrades.energy(),
+                    ),
                     // A breaker acts on the block its direction names, with its
                     // saved pickaxe; a `dir=none` module has no target and skips.
                     ModuleKind::Breaker => {
@@ -2564,6 +2727,10 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
     // write them back whatever happened this tick, so an extended bridge survives
     // a relaunch and a withdrawn one leaves no stale distance behind.
     write_extension(&mut event.entity.nbt, &extension);
+    // The FE store rides back with the rest of the save, normalized: a
+    // neighbour's fill since the last operation tick is re-read next cycle,
+    // and a full tick where nothing moved still stows any excess.
+    write_energy_store(&mut event.entity.nbt, &energy);
     // The distributors' round-robin cursors ride in their saved entries.
     for (slot, next) in dist_updates {
         set_dist_next_in_save(&mut event.entity.nbt, slot, next);
@@ -3192,6 +3359,10 @@ fn edit_module(
 // ---------------------------------------------------------------------------
 
 /// The router's state as chat lines: the summary, then one line per module.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the readout's nine facts travel together from one save read; a struct would sprawl across every readout test"
+)]
 fn describe(
     pos: Pos,
     facing: Facing,
@@ -3200,10 +3371,12 @@ fn describe(
     buffer: Option<&Stack>,
     speed: u32,
     stacks: u32,
+    energy_stored: u32,
+    energy_capacity: u32,
 ) -> Vec<String> {
     let router_items = items_per_operation(stacks);
     let mut lines = vec![format!(
-        "Modular Router at {},{},{}: facing {}, active {active}, {} of {MODULE_SLOTS} module(s), buffer {}, {} item(s) every {} ticks, {speed} speed / {stacks} stack upgrade(s) of {UPGRADE_SLOTS}",
+        "Modular Router at {},{},{}: facing {}, active {active}, {} of {MODULE_SLOTS} module(s), buffer {}, {} item(s) every {} ticks, {speed} speed / {stacks} stack upgrade(s) of {UPGRADE_SLOTS}, energy {energy_stored}/{energy_capacity} FE",
         pos[0],
         pos[1],
         pos[2],
@@ -3415,6 +3588,9 @@ fn readout(host: &mut dyn ServerHost, level: LevelRef, pos: Pos) -> Vec<String> 
     };
     let modules = read_modules(&data);
     let upgrades = read_upgrades(&data);
+    // The visible FE charge and what sizes it: excess above a shrunken
+    // capacity is stowed upstream rather than shown, and so here.
+    let store = read_energy_store(&data);
     let buffer = host
         .block_entity(level, pos)
         .and_then(|entity| entity.item_slot(&*host, BUFFER_SLOT as u32).ok().flatten())
@@ -3427,6 +3603,8 @@ fn readout(host: &mut dyn ServerHost, level: LevelRef, pos: Pos) -> Vec<String> 
         buffer.as_ref(),
         upgrades.speed(),
         upgrades.stack(),
+        store.amount(upgrades.energy()),
+        energy_capacity(upgrades.energy()),
     )
 }
 
@@ -4719,7 +4897,17 @@ mod tests {
         let modules = vec![
             Module::new(ModuleKind::PullerMk2, Relative::Front, Filter::any()).with_target(target),
         ];
-        let lines = describe([0, 100, 0], Facing::North, false, &modules, None, 0, 0);
+        let lines = describe(
+            [0, 100, 0],
+            Facing::North,
+            false,
+            &modules,
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 0,100,0: modularrouters:puller_module_2 dir=front target=north \
@@ -4733,14 +4921,14 @@ mod tests {
             Relative::None,
             Filter::any(),
         )];
-        let lines = describe([0, 100, 0], Facing::North, false, &bare, None, 0, 0);
+        let lines = describe([0, 100, 0], Facing::North, false, &bare, None, 0, 0, 0, 0);
         assert_eq!(
             lines[1],
             "module 0 at 0,100,0: modularrouters:puller_module_2 dir=none target=none \
              range=12 filter blacklist none"
         );
         let mk1 = vec![puller(Relative::Front, Filter::any())];
-        let lines = describe([0, 100, 0], Facing::North, false, &mk1, None, 0, 0);
+        let lines = describe([0, 100, 0], Facing::North, false, &mk1, None, 0, 0, 0, 0);
         assert_eq!(
             lines[1],
             "module 0 at 0,100,0: modularrouters:puller_module_1 dir=front target=north \
@@ -4759,7 +4947,17 @@ mod tests {
             Module::new(ModuleKind::SenderMk2, Relative::None, Filter::any())
                 .with_target(target.clone()),
         ];
-        let lines = describe([80, 100, 0], Facing::North, false, &modules, None, 0, 0);
+        let lines = describe(
+            [80, 100, 0],
+            Facing::North,
+            false,
+            &modules,
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 80,100,0: modularrouters:sender_module_2 dir=none target=none \
@@ -4779,7 +4977,7 @@ mod tests {
             Relative::Front,
             Filter::any(),
         )];
-        let lines = describe([80, 100, 0], Facing::North, false, &bare, None, 0, 0);
+        let lines = describe([80, 100, 0], Facing::North, false, &bare, None, 0, 0, 0, 0);
         assert_eq!(
             lines[1],
             "module 0 at 80,100,0: modularrouters:sender_module_2 dir=front target=north \
@@ -4807,7 +5005,17 @@ mod tests {
             0,
             "the amount is inert without the augment, as the screen hides its field"
         );
-        let lines = describe([80, 100, 0], Facing::North, false, &modules, None, 0, 0);
+        let lines = describe(
+            [80, 100, 0],
+            Facing::North,
+            false,
+            &modules,
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 80,100,0: modularrouters:sender_module_1 dir=front target=north \
@@ -4821,7 +5029,7 @@ mod tests {
                 ])),
         ];
         assert_eq!(with[0].regulation_amount(), 10);
-        let lines = describe([80, 100, 0], Facing::North, false, &with, None, 0, 0);
+        let lines = describe([80, 100, 0], Facing::North, false, &with, None, 0, 0, 0, 0);
         assert_eq!(
             lines[1],
             "module 0 at 80,100,0: modularrouters:sender_module_1 dir=front target=north \
@@ -4830,7 +5038,7 @@ mod tests {
     }
 
     #[test]
-    fn the_summary_line_is_the_0_1_0_text_the_e2e_matches() {
+    fn the_summary_line_is_the_text_the_e2e_matches() {
         let modules = vec![
             puller(Relative::Front, Filter::any()),
             sender(Relative::Back, Filter::any()),
@@ -4844,22 +5052,25 @@ mod tests {
             Some(&buffer),
             0,
             0,
+            0,
+            0,
         );
         assert_eq!(
             lines[0],
             "Modular Router at 0,100,0: facing north, active true, 2 of 9 module(s), \
              buffer minecraft:stone x3, 1 item(s) every 20 ticks, \
-             0 speed / 0 stack upgrade(s) of 5"
+             0 speed / 0 stack upgrade(s) of 5, energy 0/0 FE"
         );
     }
 
     #[test]
     fn the_summary_line_shows_what_the_upgrades_change() {
-        let lines = describe([1, 2, 3], Facing::East, false, &[], None, 2, 1);
+        let lines = describe([1, 2, 3], Facing::East, false, &[], None, 2, 1, 0, 0);
         assert_eq!(
             lines[0],
             "Modular Router at 1,2,3: facing east, active false, 0 of 9 module(s), \
-             buffer empty, 2 item(s) every 16 ticks, 2 speed / 1 stack upgrade(s) of 5"
+             buffer empty, 2 item(s) every 16 ticks, 2 speed / 1 stack upgrade(s) of 5, \
+             energy 0/0 FE"
         );
     }
 
@@ -4872,7 +5083,17 @@ mod tests {
                 Filter::new(true, vec!["minecraft:dirt".to_string()]),
             ),
         ];
-        let lines = describe([0, 100, 0], Facing::North, false, &modules, None, 0, 0);
+        let lines = describe(
+            [0, 100, 0],
+            Facing::North,
+            false,
+            &modules,
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 0,100,0: modularrouters:puller_module_1 dir=front target=north \
@@ -4889,7 +5110,7 @@ mod tests {
     #[test]
     fn a_module_line_follows_the_routers_own_facing() {
         let modules = vec![puller(Relative::Left, Filter::any())];
-        let lines = describe([4, 5, 6], Facing::South, false, &modules, None, 0, 0);
+        let lines = describe([4, 5, 6], Facing::South, false, &modules, None, 0, 0, 0, 0);
         // `left` is `getClockWise` of the router's facing: south's clockwise is west.
         assert!(lines[1].contains("dir=left target=west"), "{}", lines[1]);
     }
@@ -4974,11 +5195,14 @@ mod tests {
             None,
             upgrades.speed(),
             upgrades.stack(),
+            0,
+            0,
         );
         assert_eq!(
             lines[0],
             "Modular Router at 2,100,0: facing north, active false, 0 of 9 module(s), \
-             buffer empty, 2 item(s) every 18 ticks, 1 speed / 1 stack upgrade(s) of 5"
+             buffer empty, 2 item(s) every 18 ticks, 1 speed / 1 stack upgrade(s) of 5, \
+             energy 0/0 FE"
         );
     }
 
@@ -5096,7 +5320,17 @@ mod tests {
             .with_augments(Augments::new(vec![
                 Augment::new(AugmentKind::RangeUp, 4).expect("four range up"),
             ]));
-        let lines = describe([0, 100, 0], Facing::North, false, &[boosted], None, 0, 0);
+        let lines = describe(
+            [0, 100, 0],
+            Facing::North,
+            false,
+            &[boosted],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 0,100,0: modularrouters:puller_module_2 dir=none target=none \
@@ -5107,7 +5341,17 @@ mod tests {
             .with_augments(Augments::new(vec![
                 Augment::new(AugmentKind::RangeDown, 1).expect("one range down"),
             ]));
-        let lines = describe([0, 100, 0], Facing::North, false, &[reduced], None, 0, 0);
+        let lines = describe(
+            [0, 100, 0],
+            Facing::North,
+            false,
+            &[reduced],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 0,100,0: modularrouters:sender_module_1 dir=back target=south \
@@ -5126,7 +5370,7 @@ mod tests {
                 Augment::new(AugmentKind::Stack, 2).expect("two stack augments"),
             ]),
         );
-        let lines = describe([0, 100, 0], Facing::North, false, &[two], None, 0, 1);
+        let lines = describe([0, 100, 0], Facing::North, false, &[two], None, 0, 1, 0, 0);
         assert_eq!(
             lines[1],
             "module 0 at 0,100,0: modularrouters:puller_module_1 dir=front target=north \
@@ -5136,21 +5380,31 @@ mod tests {
         assert_eq!(
             lines[0],
             "Modular Router at 0,100,0: facing north, active false, 1 of 9 module(s), buffer \
-             empty, 2 item(s) every 20 ticks, 0 speed / 1 stack upgrade(s) of 5"
+             empty, 2 item(s) every 20 ticks, 0 speed / 1 stack upgrade(s) of 5, energy 0/0 FE"
         );
         let six = Module::new(ModuleKind::PullerMk1, Relative::Front, Filter::any()).with_augments(
             Augments::new(vec![
                 Augment::new(AugmentKind::Stack, 6).expect("six stack augments"),
             ]),
         );
-        let lines = describe([0, 100, 0], Facing::North, false, &[six], None, 0, 0);
+        let lines = describe([0, 100, 0], Facing::North, false, &[six], None, 0, 0, 0, 0);
         assert!(
             lines[1].contains("items=64 augments stack x6"),
             "{}",
             lines[1]
         );
         let plain = Module::new(ModuleKind::PullerMk1, Relative::Front, Filter::any());
-        let lines = describe([0, 100, 0], Facing::North, false, &[plain], None, 0, 0);
+        let lines = describe(
+            [0, 100, 0],
+            Facing::North,
+            false,
+            &[plain],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 0,100,0: modularrouters:puller_module_1 dir=front target=north \
@@ -5178,7 +5432,7 @@ mod tests {
         );
         assert_eq!(read[0].regulation(), 3);
         assert_eq!(read[0].regulation_amount(), 3);
-        let lines = describe([0, 100, 0], Facing::North, false, &read, None, 0, 0);
+        let lines = describe([0, 100, 0], Facing::North, false, &read, None, 0, 0, 0, 0);
         assert_eq!(
             lines[1],
             "module 0 at 0,100,0: modularrouters:puller_module_1 dir=front target=north \
@@ -5201,7 +5455,7 @@ mod tests {
         let bare =
             Module::new(ModuleKind::PullerMk1, Relative::Front, Filter::any()).with_regulation(7);
         assert_eq!(bare.regulation_amount(), 0);
-        let lines = describe([0, 100, 0], Facing::North, false, &[bare], None, 0, 0);
+        let lines = describe([0, 100, 0], Facing::North, false, &[bare], None, 0, 0, 0, 0);
         assert_eq!(
             lines[1],
             "module 0 at 0,100,0: modularrouters:puller_module_1 dir=front target=north \
@@ -5228,6 +5482,8 @@ mod tests {
             None,
             0,
             0,
+            0,
+            0,
         );
         assert_eq!(
             lines[1],
@@ -5241,7 +5497,17 @@ mod tests {
                 Augment::new(AugmentKind::Regulator, 1).expect("one regulator augment"),
             ]))
             .with_regulation(3);
-        let lines = describe([0, 100, 0], Facing::North, false, &[regulated], None, 0, 0);
+        let lines = describe(
+            [0, 100, 0],
+            Facing::North,
+            false,
+            &[regulated],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 0,100,0: modularrouters:void_module dir=none target=none \
@@ -5267,6 +5533,8 @@ mod tests {
             None,
             0,
             0,
+            0,
+            0,
         );
         assert_eq!(
             lines[1],
@@ -5279,7 +5547,17 @@ mod tests {
                 Augment::new(AugmentKind::Regulator, 1).expect("one regulator augment"),
             ]))
             .with_regulation(3);
-        let lines = describe([90, 100, 0], Facing::North, false, &[regulated], None, 0, 0);
+        let lines = describe(
+            [90, 100, 0],
+            Facing::North,
+            false,
+            &[regulated],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 90,100,0: modularrouters:dropper_module dir=front target=north \
@@ -5301,6 +5579,8 @@ mod tests {
             None,
             0,
             0,
+            0,
+            0,
         );
         assert_eq!(
             lines[1],
@@ -5311,7 +5591,17 @@ mod tests {
         let wider = module.with_augments(Augments::new(vec![
             Augment::new(AugmentKind::RangeUp, 1).expect("one range up augment"),
         ]));
-        let lines = describe([102, 100, 2], Facing::North, false, &[wider], None, 0, 0);
+        let lines = describe(
+            [102, 100, 2],
+            Facing::North,
+            false,
+            &[wider],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 102,100,2: modularrouters:vacuum_module dir=none target=none \
@@ -5325,6 +5615,8 @@ mod tests {
             false,
             std::slice::from_ref(&front),
             None,
+            0,
+            0,
             0,
             0,
         );
@@ -5349,6 +5641,8 @@ mod tests {
             None,
             0,
             0,
+            0,
+            0,
         );
         assert_eq!(
             lines[1],
@@ -5364,6 +5658,8 @@ mod tests {
             None,
             0,
             0,
+            0,
+            0,
         );
         assert_eq!(
             lines[1],
@@ -5372,7 +5668,17 @@ mod tests {
         );
         // A module that is not a flinger keeps the line it always had.
         let dropper = Module::new(ModuleKind::Dropper, Relative::Front, Filter::any());
-        let lines = describe([145, 100, 0], Facing::East, false, &[dropper], None, 0, 0);
+        let lines = describe(
+            [145, 100, 0],
+            Facing::East,
+            false,
+            &[dropper],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 145,100,0: modularrouters:dropper_module dir=front target=east \
@@ -5428,6 +5734,8 @@ mod tests {
             None,
             0,
             0,
+            0,
+            0,
         );
         assert_eq!(
             lines[1],
@@ -5435,7 +5743,17 @@ mod tests {
              filter blacklist none"
         );
         let none = Module::new(ModuleKind::Placer, Relative::None, Filter::any());
-        let lines = describe([201, 100, 0], Facing::North, false, &[none], None, 0, 0);
+        let lines = describe(
+            [201, 100, 0],
+            Facing::North,
+            false,
+            &[none],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 201,100,0: modularrouters:placer_module dir=none target=none \
@@ -5450,7 +5768,17 @@ mod tests {
         // will break with. A module that is not a breaker keeps its old line.
         use crate::runtime::{Break, MatchType};
         let breaker = Module::new(ModuleKind::Breaker, Relative::Front, Filter::any());
-        let lines = describe([241, 100, 0], Facing::North, false, &[breaker], None, 0, 0);
+        let lines = describe(
+            [241, 100, 0],
+            Facing::North,
+            false,
+            &[breaker],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 241,100,0: modularrouters:breaker_module dir=front target=north \
@@ -5466,6 +5794,8 @@ mod tests {
             None,
             0,
             0,
+            0,
+            0,
         );
         assert_eq!(
             lines[1],
@@ -5473,7 +5803,17 @@ mod tests {
              pickaxe=minecraft:iron_pickaxe match=block filter blacklist none"
         );
         let plain = Module::new(ModuleKind::Placer, Relative::Front, Filter::any());
-        let lines = describe([241, 100, 0], Facing::North, false, &[plain], None, 0, 0);
+        let lines = describe(
+            [241, 100, 0],
+            Facing::North,
+            false,
+            &[plain],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 241,100,0: modularrouters:placer_module dir=front target=north \
@@ -5484,7 +5824,17 @@ mod tests {
     #[test]
     fn an_extruder_modules_line_names_its_direction() {
         let extruder = Module::new(ModuleKind::Extruder1, Relative::Front, Filter::any());
-        let lines = describe([281, 100, 0], Facing::North, false, &[extruder], None, 0, 0);
+        let lines = describe(
+            [281, 100, 0],
+            Facing::North,
+            false,
+            &[extruder],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 281,100,0: modularrouters:extruder_module_1 dir=front target=north \
@@ -5501,14 +5851,34 @@ mod tests {
         template[0] = Some(TemplateSlot::new("minecraft:stone", 1));
         let extruder = Module::new(ModuleKind::Extruder2, Relative::Front, Filter::any())
             .with_template(template);
-        let lines = describe([341, 100, 0], Facing::North, false, &[extruder], None, 0, 0);
+        let lines = describe(
+            [341, 100, 0],
+            Facing::North,
+            false,
+            &[extruder],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 341,100,0: modularrouters:extruder_module_2 dir=front target=north \
              range=32 template=minecraft:stone x1 filter blacklist none"
         );
         let plain = Module::new(ModuleKind::Extruder2, Relative::Front, Filter::any());
-        let lines = describe([341, 100, 0], Facing::North, false, &[plain], None, 0, 0);
+        let lines = describe(
+            [341, 100, 0],
+            Facing::North,
+            false,
+            &[plain],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 341,100,0: modularrouters:extruder_module_2 dir=front target=north \
@@ -5540,7 +5910,17 @@ mod tests {
         // the readout is their stand-in, so a player can see what the router emits.
         use crate::runtime::Detector;
         let detector = Module::new(ModuleKind::Detector, Relative::Front, Filter::any());
-        let lines = describe([321, 100, 0], Facing::North, false, &[detector], None, 0, 0);
+        let lines = describe(
+            [321, 100, 0],
+            Facing::North,
+            false,
+            &[detector],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 321,100,0: modularrouters:detector_module dir=front target=north \
@@ -5557,6 +5937,8 @@ mod tests {
             false,
             &[configured],
             None,
+            0,
+            0,
             0,
             0,
         );
@@ -5615,7 +5997,17 @@ mod tests {
         ];
         let module = Module::new(ModuleKind::Distributor, Relative::None, Filter::any())
             .with_targets(targets);
-        let lines = describe([361, 100, 0], Facing::North, false, &[module], None, 0, 0);
+        let lines = describe(
+            [361, 100, 0],
+            Facing::North,
+            false,
+            &[module],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 361,100,0: modularrouters:distributor_module dir=none target=none \
@@ -5623,7 +6015,17 @@ mod tests {
         );
         let pulling = Module::new(ModuleKind::Distributor, Relative::None, Filter::any())
             .with_distributor(Distributor::new(DistributionStrategy::NearestFirst, true));
-        let lines = describe([370, 100, 0], Facing::North, false, &[pulling], None, 0, 0);
+        let lines = describe(
+            [370, 100, 0],
+            Facing::North,
+            false,
+            &[pulling],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 370,100,0: modularrouters:distributor_module dir=none target=none \
@@ -5692,7 +6094,17 @@ mod tests {
             PlayerSettings::new(false, PlayerSection::Offhand),
             Some(owner),
         );
-        let lines = describe([381, 100, 0], Facing::North, false, &[module], None, 0, 0);
+        let lines = describe(
+            [381, 100, 0],
+            Facing::North,
+            false,
+            &[module],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 381,100,0: modularrouters:player_module dir=none target=none \
@@ -5702,7 +6114,17 @@ mod tests {
         // An unbound module names no owner and runs nowhere (upstream's
         // `shouldExecute` is false while its profile is null).
         let unbound = Module::new(ModuleKind::Player, Relative::None, Filter::any());
-        let lines = describe([384, 100, 0], Facing::North, false, &[unbound], None, 0, 0);
+        let lines = describe(
+            [384, 100, 0],
+            Facing::North,
+            false,
+            &[unbound],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
         assert_eq!(
             lines[1],
             "module 0 at 384,100,0: modularrouters:player_module dir=none target=none \
@@ -5740,5 +6162,77 @@ mod tests {
         let read = read_modules(&nbt);
         assert_eq!(read[0].player_owner(), None);
         assert_eq!(read[0].player_settings(), PlayerSettings::DEFAULT);
+    }
+
+    #[test]
+    fn an_energy_store_round_trips_through_the_saved_compound() {
+        // `RouterEnergyBuffer.serializeNBT`'s Energy/Excess, as this port's two
+        // top-level ints: what the tick writes is what the readout and the
+        // capability handler read back, excess included.
+        let mut nbt = Compound::new();
+        write_energy_store(&mut nbt, &EnergyStore::new(6_000, 10_000));
+        assert_eq!(read_energy_store(&nbt), EnergyStore::new(6_000, 10_000));
+        // A fresh router has no fields and an empty store; a negative save
+        // never reads as charge.
+        assert_eq!(read_energy_store(&Compound::new()), EnergyStore::default());
+        let mut negative = Compound::new();
+        negative.insert(KEY_ENERGY.into(), Tag::Int(-5));
+        negative.insert(KEY_ENERGY_EXCESS.into(), Tag::Int(-1));
+        assert_eq!(read_energy_store(&negative), EnergyStore::default());
+    }
+
+    #[test]
+    fn the_summary_line_names_the_visible_energy_and_its_capacity() {
+        // The readout's FE segment: the visible charge over the capacity the
+        // installed Energy Upgrades give (excess stowed above a shrunken
+        // capacity does not show, as upstream's GUI bar does not).
+        let store = EnergyStore::new(60_000, 0);
+        let lines = describe(
+            [401, 100, 0],
+            Facing::East,
+            true,
+            &[],
+            None,
+            0,
+            0,
+            store.amount(2),
+            energy_capacity(2),
+        );
+        assert!(lines[0].ends_with("energy 60000/100000 FE"), "{}", lines[0]);
+        let lines = describe(
+            [401, 100, 0],
+            Facing::East,
+            false,
+            &[],
+            None,
+            0,
+            0,
+            store.amount(1),
+            energy_capacity(1),
+        );
+        assert!(lines[0].ends_with("energy 50000/50000 FE"), "{}", lines[0]);
+    }
+
+    #[test]
+    fn an_energy_output_module_line_names_its_adjacent_target() {
+        // A directional module like the Dropper: its line names the block it
+        // pushes into, resolved from the router's facing.
+        let module = Module::new(ModuleKind::EnergyOutput, Relative::Front, Filter::any());
+        let lines = describe(
+            [401, 100, 0],
+            Facing::East,
+            false,
+            &[module],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
+        assert_eq!(
+            lines[1],
+            "module 0 at 401,100,0: modularrouters:energy_output_module dir=front \
+             target=east filter blacklist none"
+        );
     }
 }

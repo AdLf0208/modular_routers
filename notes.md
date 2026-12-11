@@ -3,10 +3,10 @@
 Class **content**, tier **machines**, core, priority P0.
 Ported from **Modular Routers** `modularrouters` 13.2.7+mc1.21.1
 (<https://github.com/desht/ModularRouters>, **MIT**, rank 0), Minecraft Java
-1.21.1 NeoForge. Status: `ported-partial` — twenty-two slices, gaps recorded below.
+1.21.1 NeoForge. Status: `ported-partial` — twenty-three slices, gaps recorded below.
 
 **Format since 2026-11-18: the Horizon SDK package** (`horizon-mod.toml` with `api = "0.2"`, one
-`src/lib.rs` `impl Hooks`, content at the package root), version **0.2.22** — 0.2.0 was the SDK
+`src/lib.rs` `impl Hooks`, content at the package root), version **0.2.23** — 0.2.0 was the SDK
 migration that superseded the closed `.hnmod` submission **PR #870**, 0.2.1 the review fixes, 0.2.2
 the recipe/loot repair of 2026-11-21, 0.2.3 the registered-module path of 2026-11-21, 0.2.4 the
 Speed/Stack upgrade items with the router's five upgrade slots, 0.2.5 the ranged Puller Mk2
@@ -20,7 +20,8 @@ re-cut at pin `11cd443` with `sender_module_3` re-measured and still
 `blocked(cross-level-capability)` (2026-12-10, slice 18 below), 0.2.19 the Detector Module
 (2026-12-10, slice 19 below), 0.2.20 the Extruder Module Mk2 (2026-12-10, slice 20 below),
 0.2.21 the Distributor Module (2026-12-10, slice 21 below), 0.2.22 the Player Module
-(2026-12-11, slice 22 below). Pin: SDK
+(2026-12-11, slice 22 below), 0.2.23 the Energy family — the router's FE buffer, the
+Energy Upgrade and the Energy Output Module (2026-12-11, slice 23 below). Pin: SDK
 nightly `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, horizon-mixins
 `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, game 26.3 (0.2.17 and earlier named
 `0a875da91dbbfdcb7ba8c42c11341aa229af51a`, retired: its assets answer 404; the package
@@ -2808,14 +2809,16 @@ Every family the jar carries, against what this port does with it. `tested` name
 | **Extruder Module Mk2 (the Mk1 arm fed from a ghost-template buffer: powered it puts out camouflaged template frames per template entry — a non-block entry is a spacer — unpowered it takes its own frames back; range 32, up to 64)** | **tested** | E2E AA — a stone template (`/modularrouters template` slot 0) on a powered north-facing arm puts a `modularrouters:template_frame` at `(341,100,-1)` reading `{Name: "minecraft:stone"}` back through `/data get block`, with the buffer **empty**, the chest behind the frame still **8** and the template still `stone x1` after placing and withdrawing (copied, never consumed); a dirt template camouflages **dirt** (the template decides, read back the same way); no signal places nothing; a stick spacer steps over to a stone frame at `-2` with air at `-1`; `dir=none` places nothing; removing the signal takes the frame back to air; readout names `range=32 template=minecraft:stone x1`, and its recipe crafts in a real table with the chest consumed and a stick control empty. `runtime::tests` cover the kind, the 32/64 range and its clamp, and `extruder2_template` (slot order, count expansion, first-empty stop, range cap); `support::tests` the readout and the template save round trip (hole preserved) |
 | **Distributor Module (a Sender/Puller Mk2 over a list of up to eight selected inventories, targets sorted nearest-first and picked by the saved strategy — round robin by default, pushing; pulling is the settings' other direction)** | **tested** | E2E AB — two sneak-selected chests (toggle off/on included) with eight stone buffered split **4/4** at the default round robin with the buffer **empty** (parsed `ctl container` counts); a single-target **Sender Mk2** beside it puts all **8** in its own chest (the differential); **nearest_first** fills the near chest with **8** and the far with **0**; a distributor with **no target** keeps all **8**; a **pulling** round-robin distributor takes **8** into its buffer leaving **4** in each source; readout names `targets=… strategy=… push|pull`, and its shaped recipe (blank + three Sender Mk2s) crafts in a real table with a stick control empty. `runtime::tests` cover the kind/range, `distributor_choice` (cursor advance-first + wrap + skip a refusing target, nearest, furthest, random unchecked, empty), and the distinct-capped-8 list; `support::tests` the readout and the save round trip (targets beside `Target`, strategy, pulling, cursor) |
 | **Player Module (buffer <-> its saved owner's live inventory section; `PlayerSettings` direction/section, default TO_ROUTER/main)** | **tested** | E2E AC — the owner's inventory holding 8 stone pulls to buffer **8** with inventory **0** (parsed `ctl inventory` before/after); a saved owner UUID with no live player moves **nothing** (buffer 0, inventory keeps 8 — upstream's offline rule); a FROM_ROUTER module with an empty buffer moves nothing; readout names `player=to_router/main owner=<uuid>`; its shaped recipe crafts in a real table (sender_module_2 for the blocked sender_module_3, the recorded deviation). FROM_ROUTER into the other sections and the sneak-use owner binding ride the same machinery/bind (see slice 22 deviations); `runtime::tests` cover the kind, settings/sections, the insert plan and the UUID text; `support::tests` the readout and the save round trip |
-| other modules not named above (`energy_distributor`, `energy_output`, `fluid`/`fluid_2`, `activator`, `creative`) | not ported (a foreign/other id is carried and shown, never run) | gap 1 |
+| **Energy Output Module + the router's FE buffer (per-router `energy`/`energy_excess` store, the `ENERGY` block capability, 50,000 FE capacity and 1,000 FE/router tick per Energy Upgrade; buffer → the adjacent block in its direction)** | **tested** | E2E AD — a seeded pusher (6,000 FE, two Energy Upgrades) with the module aimed `front` east empties into its receiver neighbour (**pusher 0/100000 FE, receiver 6000/100000 FE** by parsed `/modularrouters info`, three operations at 2,000 FE each of eight waited); the identical seeded rig with **no module installed** keeps **6000/100000** and its receiver stays **0** (the differential); the Energy Upgrade (64 in its one slot, no second slot) and the module's shaped recipes craft in a real table with stick controls empty; `runtime::tests` cover capacity/rate (50,000/1,000 per upgrade), the store's rate-and-room insert/extract, excess stow-and-restore, the output offer, the one-slot rule and the kind; `support::tests` the save round trip and the readout segment |
+| other modules not named above (`energy_distributor`, `fluid`/`fluid_2`, `activator`, `creative`) | not ported (a foreign/other id is carried and shown, never run) | gap 1 |
 | **Placer Module (buffer → one block in the module's direction: the item's block form is written into a replaceable state, one item per placement, down to the module's regulation amount)** | **tested** | E2E W — eight stone in a placer's buffer with `dir=front` on a north-facing router become **one stone block** at `(x,100,-1)`, the buffer **7**, and every later operation is refused because the block is occupied (the artefact's one-destination rule; the brief's "buffer 0 after eight operations" is arithmetically impossible and was not coded as a claim); the identical placer with **no direction** places nothing (buffer 8, air unchanged), a buffer of **stick** places nothing (no block form, buffer 8), a whitelist naming **dirt** places nothing (buffer 8), a placer whose destination **already holds stone** places nothing (buffer 8, block unchanged), `dir=up` places **above** the router with none north (buffer 7), and a Regulator Augment at **3** refuses a buffer of exactly three (buffer 3, air) and places one of **four** (buffer 3, stone) — the buffer's floor; the **Stack Augment is refused on the module itself** and its rig still takes exactly one item for its one placement, which is the row that was `blocked(module-kind)` until this slice; its readout is `modularrouters:placer_module dir=front target=north`, with `regulate=3 augments regulator` once augmented; `runtime::tests` cover `pick_place` (one per operation, the floor at/below the count, the filter, the empty buffer and no count parameter), the kind and its augment limits (none of the Stack Augment, one Regulator), the direction (`dir=none` has no face) and the target block; `support::tests` the readout lines |
 | **Breaker Module (block → buffer: the block in the module's direction is broken with its saved pickaxe and the drops that pass the filter go into the buffer)** | **tested** | E2E X — ten rigs at x=241…268: iron on stone reads **air** with **1 cobblestone** in the buffer; a dirt whitelist leaves the stone and the buffer at 0; glass breaks to air for no drops (the artefact's no-drops + blacklist branch); a **Regulator Augment amount 4 with a buffer already at 4** breaks nothing (`amount > count` is required), while X1's empty buffer breaks; `MatchType BLOCK` with a stone filter breaks and a cobble filter refuses the same stone while `MatchType ITEM` does the opposite; a **stick** in the pickaxe slot is the artefact's `Tiers.STONE` fallback and refuses diamond ore (`incorrect_for_stone_tool`) while an iron pickaxe takes **1 diamond**; `dir=none` breaks nothing; its readout names `pickaxe=` and `match=`, its recipe crafts in a real table with the pickaxe consumed and a stick control empty, and J2 gives and reads back the item; `runtime::tests` cover `break_decision` (drop-pass, no-drop/whitelist, the block-item match, the empty-whitelist refusal), `break_allowed` (inbound floor at/below/above), `MatchType`'s serialized names and `tool_tier`'s stone fallback, `support::tests` the readout and the saved settings |
 | **Speed Upgrade + Stack Upgrade items, and the router's five upgrade slots** (insert rules, per-slot limits, removal, the save) | **tested** | E2E L — right-click install changes `2 item(s) every 20 ticks` and a per-step `+2` against an un-upgraded router's `+1`; one Speed → `18 ticks`, four → `12 ticks`; a 360-tick window delivers 60 against 18; `upgrade … remove` hands the item back and the readout follows; a 5 × 9-speed save is `45 speed` at the 2-tick floor and a sixth upgrade is refused; a tagged upgrade this build does not run is refused; the slots survive a relaunch; `runtime::tests` cover the limits, the cut-to-five read and the carried foreign id |
 | the three upgrade recipes (blank, Speed, Stack) | tested | E2E J1 (real table: id, count, grid emptied, distinctive ingredient consumed, one wrong-ingredient control each) |
 | the three upgrade items | tested | E2E L (give + read back from the inventory) |
 | the `modularrouters:upgrades` item tag (the upgrade registry) | tested | E2E L (the package's tag lists both; a world pack's tag makes `minecraft:gunpowder` an upgrade, which is refused by message and changes nothing) |
-| the other 8 upgrade items (Blast, Camouflage, Energy, Fluid, Muffler, Security, Sync, Blank) | not ported (their mechanics are gaps 6 and 9; a tagged upgrade this build does not run is refused) | gap 2 for the items, gaps 6/9 for the behaviour |
+| the other 7 upgrade items (Blast, Camouflage, Fluid, Muffler, Security, Sync, Blank) | not ported (their mechanics are gaps 6 and 9; a tagged upgrade this build does not run is refused) | gap 2 for the items, gaps 6/9 for the behaviour |
+| **the Energy Upgrade item and its insert rule** (64 in one slot, the same upgrade refused in a second slot; 50,000 FE capacity + 1,000 FE/tick transfer each) | **tested** | E2E AD installs two per router by command (readout `energy 0/100000 FE` after), L1 gives and reads back the item and AD/J1 craft its shaped recipe (quartz/redstone block/blank upgrade/gold) in a real table; `runtime::tests` cover the kind, the 64 limit and the one-slot refusal |
 | **Range Up/Down Augments and a module's four augment slots** (one kind per slot, the module's own per-augment limit, removal, the saved entry) | **tested** | E2E N — a Mk2 whose target is **14** blocks out moves nothing at `range=12` and **exactly one item per operation** after four Range Up augments (installed by sneak right-click) take it to `range=16`; one Range Down augment on a **12**-block target freezes the pull at `range=11` and comes back to the inventory when removed; a Sender Mk1's twelve-block scan only starts delivering at `range=16` with eight Range Up augments; a Range augment is refused on a module that is not ranged; a saved slot of fifteen reads as twelve (`range=24`, the hard maximum) and a fifth slot is cut; the augments survive a relaunch; `runtime::tests` cover the limits (12/11 for the Mk2, 8/7 for the Sender, 0 for the Mk1), the one-kind-per-slot rule, the carried foreign id and the capped read |
 | the three augment items and the five augment recipes (core, Range Up, Range Down, and the two conversions) | tested | E2E N1 (three items given and read back, the `augments` tag lists both) and J1 (each crafts its declared id and count ×4/×4/×4/×1/×1 in a real table, the grid empties, the distinctive ingredient is consumed, two wrong-ingredient controls craft nothing) → **now five items and seven recipes** with the Stack and Regulator Augments (below) |
 | **the Stack Augment and the count one operation moves** (`CompiledModule.getItemsPerTick`: `n > 0 ? min(1 << n, 64) : router`) | **tested** | E2E O — a Mk1 whose router holds one Stack Upgrade (`2 item(s) every 20 ticks`) and whose module holds two Stack Augments moves **exactly 4** per operation (7 operations, +4 each; a multiplying augment would move 8 and `sample_steps` fails on any other delta), the identical module with **no** upgrade moves **4 as well** while the plain Mk1 beside them moves **1**, a seventh augment in the slot is refused, six augments read `items=64` and one operation empties a 64-strong chest into the one-slot buffer, the count reads back after a relaunch and it moves four again; `runtime::tests` cover the override (4 not 8, 4 not 1), the 64 cap, the six-per-slot limit and the capped saved count; the Stack Augment's recipe and item are in N1/J1 |
@@ -2880,7 +2883,7 @@ binary does not list the port's own tests.
 
 1. **Modules**: `sender_module_3` (**blocked**, see below),
    `extruder_2`, `distributor`, `energy_distributor`,
-   `energy_output`, `fluid`/`fluid_2`, `activator`, `creative` — and
+   `fluid`/`fluid_2`, `activator`, `creative` — and
    their settings screens. **`breaker_module` ships** (slice 16, E2E X): it breaks
    the block in its direction with its saved pickaxe and puts the drops that pass
    its filter into the buffer; `MatchType ITEM/BLOCK` decides whether the filter
@@ -2934,6 +2937,18 @@ binary does not list the port's own tests.
    uses sender_module_2 for the blocked sender_module_3; owner binding is the
    install click/command, not upstream's sneak-use (no item-use path — the
    Placer deviation's class).
+   **`energy_output_module` ships** (slice 23, E2E AD): the router gained its FE
+   buffer — saved `energy`/`energy_excess` ints (upstream's `Energy`/`Excess`
+   split, excess stowed above a shrunken capacity and restored with room), the
+   block's `ENERGY` capability answered by a per-router handler sized by its
+   Energy Upgrades (50,000 FE capacity, 1,000 FE per router tick of transfer
+   each, sixty-four in its one slot), and the module pushing into the adjacent
+   block at that rate, deducting only what the neighbour accepts. The energy
+   *distributor* (targeted push/pull over selected blocks) is **not** this
+   slice: the store and handler above are what it needs, so it is the next
+   energy step. The buffer-item exchange (an energy item in the item buffer,
+   upstream's `EnergyDirection`) is not carried: `CompiledEnergyOutputModule`
+   reads only the router buffer, and the item source is a separate gap.
    **`sender_module_3` is `blocked(cross-level-capability)`**: probed in game on 2026-11-23 (see
    *Blocked: the Sender Module Mk3*). The kind, its unlimited target rule and its no-`range=` readout
    all work and a same-level target 60 blocks out receives items, but an End tick cannot reach an
@@ -2991,11 +3006,11 @@ binary does not list the port's own tests.
    (`CompiledSenderModule1.execute` / `InventoryUtils.countItems`), on the Mk1 and
    the Mk2 alike; the amount is the *source's* floor on a pull and a void, and the
    *target's* on a send.
-2. **Upgrades**: the other 8 upgrade items (Blast, Camouflage, Energy, Fluid,
+2. **Upgrades**: the other 7 upgrade items (Blast, Camouflage, Fluid,
    Muffler, Security, Sync, Blank) and their mechanics (gaps 6 and 9).
-   **Speed, Stack and the blank base ship, with the five slots and their insert
-   rules** (slice 4, E2E L): those two are what the tick-rate and stack formulas
-   are about.
+   **Speed, Stack, Energy and the blank base ship, with the five slots and their insert
+   rules** (slice 4, E2E L; slice 23, E2E AD): Speed/Stack are what the tick-rate
+   and stack formulas are about, Energy sizes the FE buffer.
 3. **The other 7 augments** (Mimic, Pickup Delay, Redstone, Fast
    Pickup, Filter Round Robin, Pushing, XP Vacuum) and **smart filters** (5:
    bulk item, mod, tag, regex, inspection) and the RegexMatcher; this slice's
@@ -3026,7 +3041,10 @@ binary does not list the port's own tests.
    here, so nothing is drawn.
 6. **Redstone behaviour** (`ALWAYS`/`HIGH`/`LOW`/`PULSE` gating, **eco mode**
    (100-tick idle slow-down) and the **security upgrade** (owner/permit list).
-   The `can_emit` state and Detector emission **ship** (slice 19): the pin's
+   The router's **FE buffer and Energy Upgrade ship** (slice 23): capacity and
+   transfer scale with the upgrade count, excess is stowed upstream-style, and
+   the energy handler's receive/extract are not redstone-gated beyond this
+   port's `ALWAYS`-only modes. The `can_emit` state and Detector emission **ship** (slice 19): the pin's
    `BlockPart::block_signal`/`is_signal_source` hooks are the honoured
    emission route, measured in `detector-emission/can_emit-measurement.log`;
    only the modes that gate *modules* (not the detector's own output) remain.
@@ -4092,23 +4110,194 @@ Package 0.2.22: **211,841 B**, SHA-256 `b834ccf1036f1b18cf5d8bb2550e1b6c1c6f7bd1
 167 entries, no `Cargo.lock`.
 
 
+## Slice 23 (2026-12-11) — the energy family: the FE buffer, the Energy Upgrade, the Energy Output Module (0.2.23)
+
+Slice chosen from this file's own next-slice proposal — gap 1's **energy family**, gauged
+first on whether a per-router energy store is expressible at pin
+`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, with `blocked(energy-buffer)` as the stop. Tier
+fit: **machines**, the ledger row — the router's own saved buffer, its energy capability and
+one directional module; no new machine or renderer. **The gauge came back expressible**, so
+the slice implements `energy_output` and states the distributor's status (next slice).
+
+**The measurement** (`../_shared/evidence/modularrouters/energy/energy-gauge.log`):
+upstream (`CommonConfig.java:181-186`, `ModularRouterBlockEntity.java:1101-1115`,
+`CompiledEnergyOutputModule.java:14-27`): each Energy Upgrade is **50,000 FE** of capacity
+and **1,000 FE per router tick** of transfer (`maxReceive` = `maxExtract`), excess above a
+shrunken capacity is stowed hidden and restored (the buffer's separate `excess`), the
+buffer is registered as `Capabilities.EnergyStorage.BLOCK` on all sides
+(`ModularRouters.java:69-71`), per-module FE costs default **0** for both energy modules,
+the Energy Upgrade's installed stack limit is **64** (`EnergyUpgrade.java:39-41`) with the
+same upgrade refused in a second slot (`UpgradeHandler`), and the output module
+simulate-extracts up to the transfer rate, inserts into the adjacent neighbour, and deducts
+only what was accepted. At the pin: the static `ModEnergyBuffer` declaration cannot scale
+with the upgrade count, but `Registrar::block_capability_before_game(&ENERGY, …)` gives a
+per-router `EnergyHandler` (the `powah` pattern, `ports/powah/src/powah.rs:1559-1593`)
+reading the saved compound and writing through the transactional `merge_data`; neighbours
+are reached with `level.capability(host, &ENERGY, pos, Some(side))`. So the store
+round-trips (saved ints, tick-checked view) and neighbour exchange exists — no
+`blocked(energy-buffer)`.
+
+### The artefact's rule, re-read
+
+| upstream | what it says | used for |
+|---|---|---|
+| `CommonConfig.router.fePerEnergyUpgrade / feXferPerEnergyUpgrade` | 50,000 / 1,000 defaults | `FE_PER_ENERGY_UPGRADE` / `FE_XFER_PER_ENERGY_UPGRADE`, `energy_capacity` / `energy_transfer_rate` |
+| `RouterEnergyBuffer.updateForEnergyUpgrades` + `serializeNBT` | capacity/rate scale per upgrade; overflow stowed as `excess`, drawn back with room | `EnergyStore::{normalized, insert, extract}` with the same two fields, saved as `energy`/`energy_excess` |
+| `EnergyUpgrade.getInstalledStackLimit` = 64; `UpgradeHandler.isItemValid` | one slot, sixty-four, no second slot for the same upgrade | `ENERGY_PER_SLOT` + the Energy-only rule in `Upgrades::add` (Speed/Stack keep this port's recorded slot rule; a save naming more still reads whole) |
+| `CompiledEnergyOutputModule.execute` | offer = simulate-extract(≤ rate); deduct only the neighbour's accepted insert | `energy_output_operation` (one transaction; `dir=none` has no target) |
+| jar recipes `energy_output_module` / `energy_upgrade` | shaped, blank module/upgrade + gold/quartz/redstone block (`c:` tags) | carried with the vanilla items standing for the tags, as everywhere in this port |
+
+### How it works here
+
+- **`src/runtime.rs`** — `UpgradeKind::Energy` (known, 64/slot); `Upgrades::energy()`;
+  `EnergyStore { stored, excess }` with `normalized`/`amount`/`insert`/`extract`/
+  `output_offer`; `energy_capacity`/`energy_transfer_rate`; `ModuleKind::EnergyOutput`
+  (known, directional, not ranged/targeted/sender; Stack limit 6 and Regulator 1 by the
+  generic id lists, as upstream's class checks leave it).
+- **`src/support.rs`** — `energy`/`energy_excess` ints in the router's saved compound,
+  normalized against the installed upgrades every operation tick and written back with
+  the rest of the save; `RouterEnergy`, the block's `ENERGY` handler (`block_capability_
+  before_game`): amount/capacity from the saved upgrades, insert/extract through
+  `merge_data`, answering nothing while the router itself ticks (its tick uses the
+  checked view, as every module here does); `energy_output_operation` in the directional
+  arm. Readout: the summary gains `energy {stored}/{capacity} FE` (visible charge only —
+  stowed excess does not show, as upstream's bar does not).
+- **Content** — energy output module and energy upgrade items (definitions, jar models
+  and jar textures, MIT), both `horizon/item` declarations, the shaped recipes, the
+  `modules`/`upgrades` tags, lang, creative tab. `craft_check.py`: **31 recipes / 24
+  controls**.
+
+### Deviations, stated
+
+- **The item-buffer energy source is not carried.** Upstream's patchouli text promises
+  drawing from an energy item in the item buffer, but `CompiledEnergyOutputModule` reads
+  only the router buffer (`getEnergyStorage()`); the buffered-item exchange is the BE's
+  separate `EnergyDirection` machinery (buffer ⇄ item). This slice implements the buffer
+  source the compiled class uses; the item source stays a gap behind the pin's
+  `ITEM_ENERGY` surface, unmeasured here.
+- **One slot only for Energy** is upstream's rule for every upgrade; this port's
+  Speed/Stack install path keeps its recorded multi-slot reading (slice 4), and only the
+  Energy kind is held to the one-slot refusal. A save naming two Energy slots still reads
+  whole (counted summed), as saves do everywhere in this port.
+- **No redstone gating of the handler.** Upstream's buffer refuses receive/extract when
+  its redstone behaviour says so; this port runs `ALWAYS` only (gap 6), so the handler
+  always answers.
+- **The distributor is stated, not shipped**: `energy_distributor` (targeted push/pull,
+  range 8/48, up to eight targets) needs no new store — the handler and saved store above
+  are its machinery — and is the next energy step. Its item/recipe are not in this package.
+
+### Harness findings worth recording
+
+- **A stale-info race took one focused run**: `energy_of` accepted the pre-seed summary
+  (0/100000) already in the chat window for the module rig, while the module-less rig —
+  with no earlier info — read its seeded 6000 correctly. The parser now counts summaries
+  before its `say` and reads the first reply beyond that count. (Same class as slice 22's
+  phase-M reply race; assertions unchanged.)
+- **Item declarations are a separate file per item** (`data/<id>/horizon/item/<id>.json`):
+  the first focused run failed L1's `give …:energy_upgrade` while every command-side use
+  worked — the definition JSON alone does not register the item.
+- **One `craft_check` grid of mine contradicted the jar pattern** (gold sits only at
+  bottom-middle in `QRQ/" B "/"QGQ"`); the harness was corrected to the jar's grid, the
+  recipe unchanged.
+
+### TDD, in the order the ruling asks for
+
+**Red, unit** — six runtime and three support tests written before the names existed
+(`energy/slice23-test-red.log`, 33 errors, exit 101).
+
+**Red, in game** — phase AD written and run on the shipped **0.2.22** game
+(`modularrouters-e2e/e2e-red-energy.log`):
+
+```
+== AD: the Energy family — the buffer, the Energy Upgrade and the Energy Output Module ==
+FAIL: expected the reply to say 'Modular Router: installed modularrouters:energy_upgrade (1 of 5 upgrade slots used)'
+EXIT:1
+```
+
+Then the implementation, then the same phase green.
+
+### In game, at 11cd443 (`tools/e2e.sh`, full leg `modularrouters-e2e/e2e-launcher-0.2.23.log`)
+
+```
+== AD: the Energy family — the buffer, the Energy Upgrade and the Energy Output Module ==
+  AD before the aim: pusher 6000/100000, receiver 0/100000, module-less pusher 6000/100000, its receiver 0/100000
+  AD after eight operations: pusher 0/100000, receiver 6000/100000, module-less pusher 6000/100000, its receiver 0/100000
+  energy output module: redstone block, gold, blank module, quartz, shaped -> {"count": 1, "item": "modularrouters:energy_output_module", "slot": 200}
+  energy upgrade: quartz, redstone block, blank upgrade, gold, shaped -> {"count": 1, "item": "modularrouters:energy_upgrade", "slot": 200}
+PASS: … EXIT:0
+```
+
+**Why the assertions can fail.** (1) The 0.2.22 run above refuses the upgrade word
+(`EXIT:1`). (2) **The FE numbers are exact and parsed** from `/modularrouters info`
+summaries counted after each fresh `say`: a seeded 6,000 with two upgrades reads
+`6000/100000` before the aim on both pushers; after eight operations the aimed pusher
+reads `0/100000` and its receiver `6000/100000` — a copy-instead-of-move, a wrong rate
+(other than 2,000 FE/operation across three operations), or a capability insert that never
+landed reads different numbers and fails. (3) **The module-less rig is the differential**:
+the identical seeded pusher with no module installed keeps `6000/100000` and its receiver
+stays `0/100000` in the same window — energy moving without the module, or the seeded
+value not round-tripping a tick, fails here. (4) The before-aim reads prove the saved
+`energy` int survives the tick writeback with the module installed but unaimed.
+`SELFTEST=energy` inverts the receiver's count (`FAIL: SELFTEST: the receiver holds
+6000/100000 FE, so the check is alive`, `EXIT:1`,
+`modularrouters-e2e/e2e-selftest-energy-0.2.23.log`), and the unmodded control game in
+the same leg knows neither block nor item. No screenshot oracle in this leg (assertions
+are parsed `info` FE numbers, headless); nothing visual is claimed.
+
+### Ladder (every compile step in a `build-slot.sh` lease, `CARGO_INCREMENTAL=0`; BUILD_LOCAL was set only for the scoped rustfmt formatting step and the launcher game build, as every slice's has — they drive the local tree/launcher cache the remote runner cannot)
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| gauge | jar/upstream energy read + pin energy-surface inventory | store + neighbour handler expressible; verdict: implement `energy_output` | `energy/energy-gauge.log` |
+| red, unit | `cargo test --offline` before the names existed | **33 errors**, exit 101 | `energy/slice23-test-red.log` |
+| red, in game | `tools/e2e.sh` phase AD on the **0.2.22** game | upgrade install refused, `FAIL`, `EXIT:1` | `modularrouters-e2e/e2e-red-energy.log` |
+| tests | `cargo test --offline` | **130 passed**, 0 failed | `energy/slice23-test.log` (= `sdk-test.log`) |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings | `energy/slice23-clippy.log` |
+| format | `rustfmt --edition 2024` on the three src files (scoped `BUILD_LOCAL=1`) + `cargo fmt --check` | exit 0, empty diff | `energy/slice23-fmt.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` (twice) | second build `cmp`-identical, **220,968 B** | `energy/slice23-build.log`, `slice23-build-second.log` |
+| registry check | `cargo horizon-mod check modularrouters.hmod` (`HORIZON_SDK_BASE=…/sdk/11cd443/channel`) | `modularrouters 0.2.23 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, exit 0 | `energy/slice23-check.log` |
+| fits the pin | `… fits modularrouters.hmod --build 11cd443…` | `11cd443  made for`, exit 0; **177 entries**, no `Cargo.lock` | `energy/slice23-check.log` |
+| gate | `python3 ports/tools/verify-sdk-package.py modularrouters` | **1/1**, exit 0 | this session |
+| manifest bump | `launcher-game.sh build modularrouters` (scoped `BUILD_LOCAL=1`) | `Compiling modularrouters (1 of 1)`; `native build … on 11cd443: modularrouters 0.2.23` | `energy/slice23-launcher-build.log` |
+| focused leg | `ONLY=Y tools/e2e.sh` (AD + the Y–AC regressions outside the gate) | **PASS** + `EXIT:0`, AD numbers exact | `modularrouters-e2e/e2e-energy-focused-0.2.23.log` |
+| the leg | `tools/e2e.sh` (full, phases A–AD, J1–J4, K, L) | **PASS** + `EXIT:0` (first run; the recorded J3/phase-M flakes did not fire) | `modularrouters-e2e/e2e-launcher-0.2.23.log` |
+| the counterfactual | `SELFTEST=energy ONLY=Y tools/e2e.sh` | `FAIL: SELFTEST: the receiver holds 6000/100000 FE…` + `EXIT:1` | `modularrouters-e2e/e2e-selftest-energy-0.2.23.log` |
+| the logs | `check-e2e-logs.py modularrouters --strict` and `… modularrouters-e2e --strict` | exit 0 (8/8 and 98/98) | this session |
+
+Evidence hygiene note: `repin-11cd443/e2e-selftest.log` was again just the build-slot
+launch line (72 B, no verdict); renamed to `e2e-selftest-launch-stub.txt` (bytes
+preserved, nothing fabricated) so the plain-form strict log check reads verdicts only —
+the same stub slice 22 recorded, regenerated since.
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-review
+
+Package 0.2.23: **220,968 B**, SHA-256 `1116eeb16450acdbd3960f85e2af69313d48cc748e179289a199cf142430cfae`,
+177 entries, no `Cargo.lock`.
+
+
 ## Next slice
 
-Gap 1's **energy family**, gauged first: `energy_distributor` / `energy_output` (and their
-Energy Upgrade) both presuppose a router-side FE buffer this port does not have (gap 6), so
-the gauge is whether a per-router energy store is expressible at pin `11cd443` — a saved
-`energy` value in the block entity plus the pin's energy capability (`block_entity_energy` /
-`native_move_energy`) for neighbour exchange — and, if it is, the slice adds the buffer, the
-Energy Upgrade's insert rule, and one energy transfer module end to end. Tier fit: **machines** —
-the router's own saved buffer and a capability move; no new machine or renderer. Stop
-`blocked(energy-buffer)` with the measurement if the store cannot round-trip through the tick.
-The in-game assertion that would prove it: a charged neighbour (or a creative energy source
-block) beside a router whose energy module is installed, the router's stored energy reading the
-expected value back after enough operations (the `/modularrouters info` readout), an identical
-rig with the module removed keeping 0 as the differential, and `SELFTEST=energy` inverting the
-stored-energy count to `FAIL`/`EXIT:1`. The fluid pair stays behind the same question for a
-fluid buffer (gap 2), `activator` behind the pin's missing callable item-use (the Placer's
-recorded deviation), and `sender_module_3` stays `blocked(cross-level-capability)`.
+The **fluid pair**, gauged first: `fluid_module` / `fluid_module_2` presuppose a
+router-side fluid tank this port lacks (gap 2) — the same store question slice 23
+answered for FE, asked for fluids. Gauge at pin `11cd443` whether a per-router saved
+tank (upstream's `fluidTransferRate` = base + Fluid Upgrades × per-upgrade amount,
+capped) plus the pin's fluid capability for neighbour exchange is expressible (a custom
+per-BE handler like slice 23's `RouterEnergy`, or the static `ModFluidTanks`
+declaration, and what its capacity can depend on); if yes, add the tank, the Fluid
+Upgrade's insert rule (35 in its one slot upstream) and one fluid module end to end.
+Tier fit: **machines** — the router's own saved tank and a capability move; no new
+machine or renderer. Stop `blocked(fluid-buffer)` with the measurement if the tank
+cannot round-trip through the tick. The in-game assertion that would prove it: a
+seeded neighbour tank beside a router whose fluid module is installed, the router's
+stored fluid reading the expected mB back after enough operations (the
+`/modularrouters info` readout, extended the way slice 23 extended it for FE), an
+identical module-less rig keeping its charge as the differential, and
+`SELFTEST=fluid` inverting the stored amount to `FAIL`/`EXIT:1`. Behind it, the
+**Energy Distributor** (`energy_distributor`, targeted push/pull over up to eight
+selected blocks, range 8/48) needs no new store — slice 23's handler and saved store
+are its machinery — so it rides immediately after the fluid gauge either way;
+`activator` stays behind the pin's missing callable item-use, and `sender_module_3`
+stays `blocked(cross-level-capability)`.
 
 ### Historical (superseded) next-slice text
 

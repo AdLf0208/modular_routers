@@ -57,6 +57,8 @@ EXTRUDER2_MODULE = "modularrouters:extruder_module_2"
 DETECTOR_MODULE = "modularrouters:detector_module"
 DISTRIBUTOR_MODULE = "modularrouters:distributor_module"
 PLAYER_MODULE = "modularrouters:player_module"
+ENERGY_OUTPUT_MODULE = "modularrouters:energy_output_module"
+ENERGY_UPGRADE = "modularrouters:energy_upgrade"
 
 
 def main() -> int:
@@ -514,6 +516,43 @@ def main() -> int:
         ],
         PLAYER_MODULE, 1, SENDER2,
     )
+    # The Energy Output Module: the jar's shaped recipe (" R "/"GBG"/" Q ")
+    # with the jar's c: tags standing as their vanilla items (gold ingot,
+    # quartz, redstone block) — the port's recorded tag rule.
+    check(
+        "energy output module: redstone block, gold, blank module, quartz, shaped",
+        [
+            ("minecraft:redstone_block", 1),
+            ("minecraft:gold_ingot", 2),
+            (BLANK, 1),
+            ("minecraft:quartz", 1),
+        ],
+        [
+            ("minecraft:redstone_block", every(GRID["tm"])),
+            ("minecraft:gold_ingot", every(GRID["ml"], GRID["mr"])),
+            (BLANK, every(GRID["mm"])),
+            ("minecraft:quartz", every(GRID["bm"])),
+        ],
+        ENERGY_OUTPUT_MODULE, 1, "minecraft:gold_ingot",
+    )
+    # The Energy Upgrade: the jar's shaped recipe ("QRQ"/" B "/"QGQ").
+    check(
+        "energy upgrade: quartz, redstone block, blank upgrade, gold, shaped",
+        [
+            ("minecraft:quartz", 4),
+            ("minecraft:redstone_block", 1),
+            (BLANK_UPGRADE, 1),
+            ("minecraft:gold_ingot", 1),
+        ],
+        [
+            ("minecraft:quartz",
+             every(GRID["tl"], GRID["tr"], GRID["bl"], GRID["br"])),
+            ("minecraft:redstone_block", every(GRID["tm"])),
+            (BLANK_UPGRADE, every(GRID["mm"])),
+            ("minecraft:gold_ingot", every(GRID["bm"])),
+        ],
+        ENERGY_UPGRADE, 1, "minecraft:redstone_block",
+    )
 
     # --- controls: a wrong ingredient leaves the result empty ----------------
     empty_control(
@@ -708,6 +747,37 @@ def main() -> int:
         ],
     )
     empty_control(
+        "energy output module with a stick where the redstone block goes",
+        [
+            ("minecraft:stick", 1),
+            ("minecraft:gold_ingot", 2),
+            (BLANK, 1),
+            ("minecraft:quartz", 1),
+        ],
+        [
+            ("minecraft:stick", every(GRID["tm"])),
+            ("minecraft:gold_ingot", every(GRID["ml"], GRID["mr"])),
+            (BLANK, every(GRID["mm"])),
+            ("minecraft:quartz", every(GRID["bm"])),
+        ],
+    )
+    empty_control(
+        "energy upgrade with a stick where the blank upgrade goes",
+        [
+            ("minecraft:quartz", 4),
+            ("minecraft:redstone_block", 1),
+            ("minecraft:stick", 1),
+            ("minecraft:gold_ingot", 1),
+        ],
+        [
+            ("minecraft:quartz",
+             every(GRID["tl"], GRID["tr"], GRID["bl"], GRID["br"])),
+            ("minecraft:redstone_block", every(GRID["tm"])),
+            ("minecraft:stick", every(GRID["mm"])),
+            ("minecraft:gold_ingot", every(GRID["bm"])),
+        ],
+    )
+    empty_control(
         "vacuum module with a stick where the ender eye goes",
         [(BLANK, 1), ("minecraft:hopper", 1), ("minecraft:stick", 1)],
         [
@@ -721,8 +791,8 @@ def main() -> int:
         for line in failures:
             print(f"  FAIL {line}", file=sys.stderr)
         return 1
-    print("  twenty-nine carried recipes craft their declared id and count, the grid empties,")
-    print("  each distinctive ingredient is consumed, and twenty-two wrong-ingredient controls craft nothing")
+    print("  thirty-one carried recipes craft their declared id and count, the grid empties,")
+    print("  each distinctive ingredient is consumed, and twenty-four wrong-ingredient controls craft nothing")
     return 0
 
 

@@ -1,11 +1,11 @@
-# Package receipt — modularrouters 0.2.22
+# Package receipt — modularrouters 0.2.23
 
 | field | value |
 |---|---|
-| version | `0.2.22` |
+| version | `0.2.23` |
 | file | `modularrouters.hmod` |
-| bytes | 211,841 |
-| sha256 | `b834ccf1036f1b18cf5d8bb2550e1b6c1c6f7bd1d041c2d9a19ad7ab2c63ff6f` |
+| bytes | 220,968 |
+| sha256 | `1116eeb16450acdbd3960f85e2af69313d48cc748e179289a199cf142430cfae` |
 | source | this tag — the tree here is the source that produced the archive |
 | game | 26.3 |
 | horizon | `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` |

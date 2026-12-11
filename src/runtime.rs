@@ -358,6 +358,9 @@ pub enum ModuleKind {
     /// `modularrouters:player_module`: moves items between the buffer and its
     /// saved owner's live inventory.
     Player,
+    /// `modularrouters:energy_output_module`: pushes FE from the router's
+    /// energy buffer into the adjacent block its direction names.
+    EnergyOutput,
     /// A module this port does not implement, carried by its id.
     Registered(String),
 }
@@ -378,6 +381,7 @@ impl ModuleKind {
     pub const DETECTOR: &'static str = "modularrouters:detector_module";
     pub const DISTRIBUTOR: &'static str = "modularrouters:distributor_module";
     pub const PLAYER: &'static str = "modularrouters:player_module";
+    pub const ENERGY_OUTPUT: &'static str = "modularrouters:energy_output_module";
 
     /// The kind an item id names: one of the modules this port runs, or a
     /// registered kind that keeps the id unchanged.
@@ -399,6 +403,7 @@ impl ModuleKind {
             Self::DETECTOR => ModuleKind::Detector,
             Self::DISTRIBUTOR => ModuleKind::Distributor,
             Self::PLAYER => ModuleKind::Player,
+            Self::ENERGY_OUTPUT => ModuleKind::EnergyOutput,
             other => ModuleKind::Registered(other.to_string()),
         }
     }
@@ -423,6 +428,7 @@ impl ModuleKind {
                 | ModuleKind::Detector
                 | ModuleKind::Distributor
                 | ModuleKind::Player
+                | ModuleKind::EnergyOutput
         )
     }
 
@@ -467,6 +473,7 @@ impl ModuleKind {
             ModuleKind::Detector => Self::DETECTOR,
             ModuleKind::Distributor => Self::DISTRIBUTOR,
             ModuleKind::Player => Self::PLAYER,
+            ModuleKind::EnergyOutput => Self::ENERGY_OUTPUT,
             ModuleKind::Registered(item) => item,
         }
     }
@@ -490,6 +497,7 @@ impl ModuleKind {
             | ModuleKind::Breaker
             | ModuleKind::Detector
             | ModuleKind::Player
+            | ModuleKind::EnergyOutput
             | ModuleKind::Registered(_) => None,
         }
     }
@@ -512,6 +520,7 @@ impl ModuleKind {
             | ModuleKind::Breaker
             | ModuleKind::Detector
             | ModuleKind::Player
+            | ModuleKind::EnergyOutput
             | ModuleKind::Registered(_) => None,
         }
     }
@@ -1378,6 +1387,7 @@ impl Module {
             | ModuleKind::Breaker
             | ModuleKind::Detector
             | ModuleKind::Player
+            | ModuleKind::EnergyOutput
             | ModuleKind::Registered(_) => None,
         }
     }
@@ -1536,6 +1546,100 @@ pub const SPEED_PER_SLOT: u32 = 9;
 pub const STACK_PER_SLOT: u32 = 6;
 /// …and for every other upgrade item, one.
 pub const OTHER_PER_SLOT: u32 = 1;
+/// …for an Energy Upgrade: sixty-four fit in its one slot
+/// (`EnergyUpgrade.getInstalledStackLimit`), and the same upgrade is refused in a
+/// second slot (`UpgradeHandler.isItemValid`).
+pub const ENERGY_PER_SLOT: u32 = 64;
+/// FE of buffer capacity one Energy Upgrade gives
+/// (`CommonConfig.router.fePerEnergyUpgrade`, default 50,000).
+pub const FE_PER_ENERGY_UPGRADE: u32 = 50_000;
+/// FE per router tick of transfer one Energy Upgrade gives
+/// (`CommonConfig.router.feXferPerEnergyUpgrade`, default 1,000).
+pub const FE_XFER_PER_ENERGY_UPGRADE: u32 = 1_000;
+
+/// The energy capacity `upgrades` Energy Upgrades give
+/// (`RouterEnergyBuffer.updateForEnergyUpgrades`).
+#[must_use]
+pub fn energy_capacity(upgrades: u32) -> u32 {
+    FE_PER_ENERGY_UPGRADE.saturating_mul(upgrades)
+}
+
+/// The transfer rate `upgrades` Energy Upgrades give: the most one insert or one
+/// extract moves (`maxReceive` = `maxExtract` upstream).
+#[must_use]
+pub fn energy_transfer_rate(upgrades: u32) -> u32 {
+    FE_XFER_PER_ENERGY_UPGRADE.saturating_mul(upgrades)
+}
+
+/// A router's FE store: the charge in its buffer, and the `excess` hidden while
+/// fewer Energy Upgrades are installed than the charge needs
+/// (`RouterEnergyBuffer`'s two fields — upstream keeps them as separate ints for
+/// exactly this, and so does this port's save).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EnergyStore {
+    /// FE in the visible buffer, at most the installed capacity once normalized.
+    pub stored: u32,
+    /// FE stowed above the capacity, back in the buffer when room returns.
+    pub excess: u32,
+}
+
+impl EnergyStore {
+    /// A store as a save carries it, before any capacity is applied.
+    #[must_use]
+    pub const fn new(stored: u32, excess: u32) -> Self {
+        Self { stored, excess }
+    }
+
+    /// The store as `upgrades` Energy Upgrades present it: charge above the
+    /// capacity stowed as excess, stowed charge drawn back into the room
+    /// (`updateForEnergyUpgrades`' two branches).
+    #[must_use]
+    pub fn normalized(self, upgrades: u32) -> Self {
+        let capacity = energy_capacity(upgrades);
+        let overflow = self.stored.saturating_sub(capacity);
+        let visible = self.stored.min(capacity);
+        let room = capacity - visible;
+        let drawn = self.excess.min(room);
+        Self {
+            stored: visible + drawn,
+            excess: self.excess - drawn + overflow,
+        }
+    }
+
+    /// How much charge the buffer shows under `upgrades` Energy Upgrades.
+    #[must_use]
+    pub fn amount(&self, upgrades: u32) -> u32 {
+        self.normalized(upgrades).stored
+    }
+
+    /// `receiveEnergy(offer)`: at most the offer, the rate and the room.
+    /// Returns how much went in.
+    pub fn insert(&mut self, upgrades: u32, offer: u32) -> u32 {
+        *self = self.normalized(upgrades);
+        let moved = offer
+            .min(energy_transfer_rate(upgrades))
+            .min(energy_capacity(upgrades) - self.stored);
+        self.stored += moved;
+        moved
+    }
+
+    /// `extractEnergy(offer)`: at most the offer, the rate and the visible charge.
+    /// Returns how much came out.
+    pub fn extract(&mut self, upgrades: u32, offer: u32) -> u32 {
+        *self = self.normalized(upgrades);
+        let moved = offer.min(energy_transfer_rate(upgrades)).min(self.stored);
+        self.stored -= moved;
+        moved
+    }
+
+    /// What `CompiledEnergyOutputModule.execute` offers a neighbour: the
+    /// simulate-extract up to the transfer rate, capped by the charge held. The
+    /// caller deducts only what the neighbour accepted, with [`Self::extract`].
+    #[must_use]
+    pub fn output_offer(&self, upgrades: u32) -> u32 {
+        self.amount(upgrades).min(energy_transfer_rate(upgrades))
+    }
+}
 
 /// An upgrade installed in one of the router's five slots: one of the two this
 /// port runs, or any other id a save or another mod carries.
@@ -1549,6 +1653,9 @@ pub enum UpgradeKind {
     Speed,
     /// `modularrouters:stack_upgrade`: one more doubling of the items moved.
     Stack,
+    /// `modularrouters:energy_upgrade`: 50,000 FE of capacity and 1,000 FE per
+    /// router tick of transfer, sixty-four in its one slot.
+    Energy,
     /// An upgrade this port does not run, carried by its id.
     Registered(String),
 }
@@ -1556,6 +1663,7 @@ pub enum UpgradeKind {
 impl UpgradeKind {
     pub const SPEED: &'static str = "modularrouters:speed_upgrade";
     pub const STACK: &'static str = "modularrouters:stack_upgrade";
+    pub const ENERGY: &'static str = "modularrouters:energy_upgrade";
 
     /// The kind an item id names: one of the two upgrades this port runs, or a
     /// registered kind that keeps the id unchanged.
@@ -1564,6 +1672,7 @@ impl UpgradeKind {
         match item {
             Self::SPEED => UpgradeKind::Speed,
             Self::STACK => UpgradeKind::Stack,
+            Self::ENERGY => UpgradeKind::Energy,
             other => UpgradeKind::Registered(other.to_string()),
         }
     }
@@ -1574,6 +1683,7 @@ impl UpgradeKind {
         match name {
             "speed" => Some(UpgradeKind::Speed),
             "stack" => Some(UpgradeKind::Stack),
+            "energy" => Some(UpgradeKind::Energy),
             _ => None,
         }
     }
@@ -1581,7 +1691,10 @@ impl UpgradeKind {
     /// Whether this port runs the upgrade itself rather than only carrying it.
     #[must_use]
     pub fn is_known(&self) -> bool {
-        matches!(self, UpgradeKind::Speed | UpgradeKind::Stack)
+        matches!(
+            self,
+            UpgradeKind::Speed | UpgradeKind::Stack | UpgradeKind::Energy
+        )
     }
 
     /// The item id this upgrade is.
@@ -1590,6 +1703,7 @@ impl UpgradeKind {
         match self {
             UpgradeKind::Speed => Self::SPEED,
             UpgradeKind::Stack => Self::STACK,
+            UpgradeKind::Energy => Self::ENERGY,
             UpgradeKind::Registered(item) => item,
         }
     }
@@ -1600,6 +1714,7 @@ impl UpgradeKind {
         match self {
             UpgradeKind::Speed => SPEED_PER_SLOT,
             UpgradeKind::Stack => STACK_PER_SLOT,
+            UpgradeKind::Energy => ENERGY_PER_SLOT,
             UpgradeKind::Registered(_) => OTHER_PER_SLOT,
         }
     }
@@ -1679,8 +1794,22 @@ impl Upgrades {
         self.count(&UpgradeKind::Stack)
     }
 
+    /// The Energy Upgrades installed (`getUpgradeCount(ENERGY_UPGRADE)`): what
+    /// sizes the router's FE buffer ([`energy_capacity`]).
+    #[must_use]
+    pub fn energy(&self) -> u32 {
+        self.count(&UpgradeKind::Energy)
+    }
+
     /// Add one `kind`: the first slot of that kind with room, else a free slot.
     /// False when five slots are all held by kinds at their limits.
+    ///
+    /// An Energy Upgrade is held to upstream's stricter rule
+    /// (`UpgradeHandler.isItemValid` refuses the same upgrade in a second slot):
+    /// it tops up its one slot and never opens another, so sixty-four in one
+    /// slot is the most a router can be given through this path. (Speed and
+    /// Stack keep this port's recorded slot rule above; a save naming more is
+    /// still read whole by [`Self::new`].)
     #[must_use]
     pub fn add(&mut self, kind: UpgradeKind) -> bool {
         if let Some(slot) = self
@@ -1690,6 +1819,14 @@ impl Upgrades {
         {
             slot.count += 1;
             return true;
+        }
+        if kind == UpgradeKind::Energy
+            && self
+                .slots
+                .iter()
+                .any(|slot| slot.kind.item() == kind.item())
+        {
+            return false;
         }
         if self.slots.len() >= UPGRADE_SLOTS {
             return false;
@@ -5519,5 +5656,127 @@ mod tests {
         assert_eq!(uuid_from_text("not-a-uuid"), None);
         assert_eq!(uuid_from_text(""), None);
         assert_eq!(uuid_text(0), "00000000-0000-0000-0000-000000000000");
+    }
+
+    #[test]
+    fn each_energy_upgrade_is_50000_fe_of_capacity_and_1000_fe_of_transfer() {
+        // `CommonConfig.router.{fePerEnergyUpgrade, feXferPerEnergyUpgrade}` defaults
+        // (50_000 / 1000) and `RouterEnergyBuffer.updateForEnergyUpgrades`:
+        // capacity = 50000 * n, maxReceive = maxExtract = 1000 * n.
+        assert_eq!(energy_capacity(0), 0);
+        assert_eq!(energy_transfer_rate(0), 0);
+        assert_eq!(energy_capacity(1), 50_000);
+        assert_eq!(energy_transfer_rate(1), 1_000);
+        assert_eq!(energy_capacity(2), 100_000);
+        assert_eq!(energy_transfer_rate(2), 2_000);
+        assert_eq!(energy_capacity(64), 3_200_000);
+        assert_eq!(energy_transfer_rate(64), 64_000);
+    }
+
+    #[test]
+    fn the_energy_store_moves_at_most_the_rate_and_never_past_capacity() {
+        // `EnergyStorage.receiveEnergy` / `extractEnergy`: at most the offer, the
+        // transfer rate and the room / the charge held.
+        let mut store = EnergyStore::new(0, 0);
+        assert_eq!(store.insert(2, 5_000), 2_000, "the rate caps one insert");
+        assert_eq!(store.stored, 2_000);
+        assert_eq!(store.insert(2, 999_999), 2_000);
+        assert_eq!(store.stored, 4_000);
+        let mut nearly_full = EnergyStore::new(99_000, 0);
+        assert_eq!(nearly_full.insert(2, 5_000), 1_000, "the room caps it");
+        assert_eq!(nearly_full.stored, 100_000);
+        assert_eq!(nearly_full.insert(2, 1), 0, "a full buffer takes nothing");
+        // No Energy Upgrade: no buffer at all.
+        let mut none = EnergyStore::new(0, 0);
+        assert_eq!(none.insert(0, 5_000), 0);
+        assert_eq!(none.extract(0, 5_000), 0);
+
+        let mut stored = EnergyStore::new(6_000, 0);
+        assert_eq!(stored.extract(2, 5_000), 2_000, "the rate caps one extract");
+        assert_eq!(stored.stored, 4_000);
+        assert_eq!(stored.extract(2, 500), 500);
+        assert_eq!(stored.stored, 3_500);
+        assert_eq!(stored.extract(2, 999_999), 2_000);
+        assert_eq!(stored.extract(2, 999_999), 1_500, "only the charge held");
+        assert_eq!(
+            stored.extract(2, 999_999),
+            0,
+            "an empty buffer gives nothing"
+        );
+    }
+
+    #[test]
+    fn energy_above_a_shrunken_capacity_is_hidden_not_lost() {
+        // `RouterEnergyBuffer.updateForEnergyUpgrades`: charge above the new
+        // capacity is stowed as `excess` and comes back when room returns.
+        let store = EnergyStore::new(60_000, 0).normalized(1);
+        assert_eq!(store.stored, 50_000);
+        assert_eq!(store.excess, 10_000);
+        assert_eq!(store.amount(1), 50_000);
+        let restored = store.normalized(2);
+        assert_eq!(restored.stored, 60_000);
+        assert_eq!(restored.excess, 0);
+
+        // While the excess is stowed the visible buffer is full: nothing inserts,
+        // and an extract spends the visible charge only.
+        let mut stowed = EnergyStore::new(60_000, 0);
+        assert_eq!(stowed.insert(1, 1_000), 0);
+        assert_eq!(stowed.extract(1, 1_000), 1_000);
+        assert_eq!(stowed.normalized(2).stored, 59_000);
+        assert_eq!(stowed.normalized(2).excess, 0);
+    }
+
+    #[test]
+    fn an_energy_output_offers_the_rate_capped_by_what_is_stored() {
+        // `CompiledEnergyOutputModule.execute`: simulate-extract up to
+        // `getEnergyXferRate()`, then deduct only what the neighbour accepted.
+        assert_eq!(EnergyStore::new(6_000, 0).output_offer(2), 2_000);
+        assert_eq!(EnergyStore::new(500, 0).output_offer(2), 500);
+        assert_eq!(EnergyStore::new(6_000, 0).output_offer(0), 0);
+        assert_eq!(EnergyStore::new(0, 6_000).output_offer(2), 2_000);
+    }
+
+    #[test]
+    fn an_energy_upgrade_fits_sixty_four_in_one_slot_and_no_second_slot() {
+        // `EnergyUpgrade.getInstalledStackLimit` = 64; `UpgradeHandler.isItemValid`
+        // refuses the same upgrade in a second slot.
+        assert_eq!(
+            UpgradeKind::of("modularrouters:energy_upgrade"),
+            UpgradeKind::Energy
+        );
+        assert!(UpgradeKind::Energy.is_known());
+        assert_eq!(UpgradeKind::Energy.item(), "modularrouters:energy_upgrade");
+        assert_eq!(UpgradeKind::Energy.per_slot(), ENERGY_PER_SLOT);
+        assert_eq!(ENERGY_PER_SLOT, 64);
+        assert_eq!(UpgradeKind::from_name("energy"), Some(UpgradeKind::Energy));
+
+        let mut upgrades = Upgrades::default();
+        for _ in 0..64 {
+            assert!(upgrades.add(UpgradeKind::Energy), "sixty-four fit one slot");
+        }
+        assert_eq!(upgrades.energy(), 64);
+        assert_eq!(upgrades.used(), 1, "all sixty-four share one slot");
+        assert!(
+            !upgrades.add(UpgradeKind::Energy),
+            "a 65th is refused: no second slot for the same upgrade"
+        );
+        assert_eq!(upgrades.energy(), 64);
+        assert_eq!(energy_capacity(upgrades.energy()), 3_200_000);
+    }
+
+    #[test]
+    fn an_energy_output_module_is_a_known_directional_kind() {
+        // `EnergyOutputModule` is a plain `ModuleItem` (directional, not ranged,
+        // not targeted); neither augment exclusion list names it.
+        let kind = ModuleKind::of(ModuleKind::ENERGY_OUTPUT);
+        assert_eq!(kind, ModuleKind::EnergyOutput);
+        assert_eq!(kind.item(), "modularrouters:energy_output_module");
+        assert!(kind.is_known());
+        assert!(!kind.is_targeted());
+        assert!(!kind.is_sender());
+        assert_eq!(kind.base_range(), None);
+        assert_eq!(kind.max_range(), None);
+        assert_eq!(kind.stack_augment_limit(), Some(6));
+        assert_eq!(kind.regulator_limit(), Some(1));
     }
 }
