@@ -61,6 +61,7 @@ ENERGY_OUTPUT_MODULE = "modularrouters:energy_output_module"
 ENERGY_DISTRIBUTOR_MODULE = "modularrouters:energy_distributor_module"
 ENERGY_UPGRADE = "modularrouters:energy_upgrade"
 FLUID_MODULE = "modularrouters:fluid_module"
+FLUID2_MODULE = "modularrouters:fluid_module_2"
 FLUID_UPGRADE = "modularrouters:fluid_upgrade"
 
 
@@ -603,6 +604,32 @@ def main() -> int:
         ],
         ENERGY_DISTRIBUTOR_MODULE, 1, DISTRIBUTOR_MODULE,
     )
+    # The Fluid Module Mk2: the jar's two shapeless recipes — a Fluid Module
+    # Mk1 and a prismarine shard (one, or four Mk1s for four).
+    check(
+        "fluid module Mk2: a fluid module Mk1 and a prismarine shard, shapeless",
+        [
+            (FLUID_MODULE, 1),
+            ("minecraft:prismarine_shard", 1),
+        ],
+        [
+            (FLUID_MODULE, every(GRID["tl"])),
+            ("minecraft:prismarine_shard", every(GRID["mm"])),
+        ],
+        FLUID2_MODULE, 1, FLUID_MODULE,
+    )
+    check(
+        "fluid module Mk2 x4: four fluid module Mk1s and a prismarine shard, shapeless, four at a time",
+        [
+            (FLUID_MODULE, 4),
+            ("minecraft:prismarine_shard", 1),
+        ],
+        [
+            (FLUID_MODULE, every(GRID["tl"], GRID["tr"], GRID["bl"], GRID["br"])),
+            ("minecraft:prismarine_shard", every(GRID["mm"])),
+        ],
+        FLUID2_MODULE, 4, FLUID_MODULE,
+    )
 
     # --- controls: a wrong ingredient leaves the result empty ----------------
     empty_control(
@@ -870,13 +897,30 @@ def main() -> int:
             ("minecraft:stick", every(GRID["br"])),
         ],
     )
+    empty_control(
+        "fluid module Mk2 with a stick where the prismarine shard goes",
+        [(FLUID_MODULE, 1), ("minecraft:stick", 1)],
+        [
+            (FLUID_MODULE, every(GRID["tl"])),
+            ("minecraft:stick", every(GRID["mm"])),
+        ],
+    )
+    empty_control(
+        "fluid module Mk2 x4 with sticks where the fluid modules go",
+        [("minecraft:stick", 4), ("minecraft:prismarine_shard", 1)],
+        [
+            ("minecraft:stick",
+             every(GRID["tl"], GRID["tr"], GRID["bl"], GRID["br"])),
+            ("minecraft:prismarine_shard", every(GRID["mm"])),
+        ],
+    )
 
     if failures:
         for line in failures:
             print(f"  FAIL {line}", file=sys.stderr)
         return 1
-    print("  thirty-four carried recipes craft their declared id and count, the grid empties,")
-    print("  each distinctive ingredient is consumed, and twenty-seven wrong-ingredient controls craft nothing")
+    print("  thirty-six carried recipes craft their declared id and count, the grid empties,")
+    print("  each distinctive ingredient is consumed, and twenty-nine wrong-ingredient controls craft nothing")
     return 0
 
 

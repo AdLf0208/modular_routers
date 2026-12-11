@@ -30,6 +30,7 @@
     "modularrouters:energy_distributor_module",
     "modularrouters:energy_upgrade",
     "modularrouters:fluid_module",
+    "modularrouters:fluid_module_2",
     "modularrouters:fluid_upgrade"
   ]
 }

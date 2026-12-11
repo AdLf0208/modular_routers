@@ -30,5 +30,6 @@
   "item.modularrouters.void_module": "Void Module",
   "itemGroup.modularrouters.modularrouters": "Modular Routers",
   "item.modularrouters.fluid_module": "Fluid Module Mk1",
+  "item.modularrouters.fluid_module_2": "Fluid Module Mk2",
   "item.modularrouters.fluid_upgrade": "Fluid Transfer Upgrade"
 }

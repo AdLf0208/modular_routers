@@ -80,6 +80,12 @@ pub const ENERGY_DIST_BASE_RANGE: i32 = 8;
 /// `EnergyDistributorModule.getHardMaxRange`: the longest reach its Range
 /// Augments can give it.
 pub const ENERGY_DIST_MAX_RANGE: i32 = 48;
+/// `CommonConfig.module.fluid2BaseRange`: the Fluid Module Mk2's reach before
+/// Range Augments (`FluidModule2.getBaseRange`).
+pub const FLUID2_BASE_RANGE: i32 = 12;
+/// `CommonConfig.module.fluid2MaxRange`: the longest reach its Range Augments
+/// can give it (`FluidModule2.getHardMaxRange`).
+pub const FLUID2_MAX_RANGE: i32 = 24;
 /// `FlingerModule.MIN_SPEED` / `MAX_SPEED`: the speed a flinger's item leaves
 /// with, in blocks per tick (`Vec3.scale(speed)` on the unit aim vector).
 pub const FLINGER_MIN_SPEED: f32 = 0.0;
@@ -139,6 +145,12 @@ pub const fn face_normal(face: Face) -> [i32; 3] {
         EAST => [1, 0, 0],
         _ => [0, 0, 0],
     }
+}
+
+/// The face opposite `face` (`Direction.getOpposite()`): the pairs are
+/// consecutive in vanilla's `Direction.values()` order.
+pub const fn opposite_face(face: Face) -> Face {
+    face ^ 1
 }
 
 /// The position one step from `pos` through `face`.
@@ -375,6 +387,10 @@ pub enum ModuleKind {
     /// its direction names and the router's tank, in the direction its saved
     /// settings say (pull by default).
     Fluid,
+    /// `modularrouters:fluid_module_2`: the Mk1 over its one selected block
+    /// (`FluidModule2 extends FluidModule1`, compiled by the same
+    /// `CompiledFluidModule`), up to twelve blocks away.
+    FluidMk2,
     /// A module this port does not implement, carried by its id.
     Registered(String),
 }
@@ -398,6 +414,7 @@ impl ModuleKind {
     pub const ENERGY_OUTPUT: &'static str = "modularrouters:energy_output_module";
     pub const ENERGY_DISTRIBUTOR: &'static str = "modularrouters:energy_distributor_module";
     pub const FLUID: &'static str = "modularrouters:fluid_module";
+    pub const FLUID2: &'static str = "modularrouters:fluid_module_2";
 
     /// The kind an item id names: one of the modules this port runs, or a
     /// registered kind that keeps the id unchanged.
@@ -422,6 +439,7 @@ impl ModuleKind {
             Self::ENERGY_OUTPUT => ModuleKind::EnergyOutput,
             Self::ENERGY_DISTRIBUTOR => ModuleKind::EnergyDistributor,
             Self::FLUID => ModuleKind::Fluid,
+            Self::FLUID2 => ModuleKind::FluidMk2,
             other => ModuleKind::Registered(other.to_string()),
         }
     }
@@ -449,6 +467,7 @@ impl ModuleKind {
                 | ModuleKind::EnergyOutput
                 | ModuleKind::EnergyDistributor
                 | ModuleKind::Fluid
+                | ModuleKind::FluidMk2
         )
     }
 
@@ -474,6 +493,7 @@ impl ModuleKind {
                 | ModuleKind::SenderMk2
                 | ModuleKind::Distributor
                 | ModuleKind::EnergyDistributor
+                | ModuleKind::FluidMk2
         )
     }
 
@@ -499,6 +519,7 @@ impl ModuleKind {
             ModuleKind::EnergyOutput => Self::ENERGY_OUTPUT,
             ModuleKind::EnergyDistributor => Self::ENERGY_DISTRIBUTOR,
             ModuleKind::Fluid => Self::FLUID,
+            ModuleKind::FluidMk2 => Self::FLUID2,
             ModuleKind::Registered(item) => item,
         }
     }
@@ -512,6 +533,7 @@ impl ModuleKind {
             ModuleKind::SenderMk1 => Some(SENDER_BASE_RANGE),
             ModuleKind::SenderMk2 | ModuleKind::Distributor => Some(SENDER2_BASE_RANGE),
             ModuleKind::EnergyDistributor => Some(ENERGY_DIST_BASE_RANGE),
+            ModuleKind::FluidMk2 => Some(FLUID2_BASE_RANGE),
             ModuleKind::Vacuum => Some(VACUUM_BASE_RANGE),
             ModuleKind::Extruder1 => Some(EXTRUDER1_BASE_RANGE),
             ModuleKind::Extruder2 => Some(EXTRUDER2_BASE_RANGE),
@@ -537,6 +559,7 @@ impl ModuleKind {
             ModuleKind::SenderMk1 => Some(SENDER_MAX_RANGE),
             ModuleKind::SenderMk2 | ModuleKind::Distributor => Some(SENDER2_MAX_RANGE),
             ModuleKind::EnergyDistributor => Some(ENERGY_DIST_MAX_RANGE),
+            ModuleKind::FluidMk2 => Some(FLUID2_MAX_RANGE),
             ModuleKind::Vacuum => Some(VACUUM_MAX_RANGE),
             ModuleKind::Extruder1 => Some(EXTRUDER1_MAX_RANGE),
             ModuleKind::Extruder2 => Some(EXTRUDER2_MAX_RANGE),
@@ -1499,6 +1522,7 @@ impl Module {
             ModuleKind::SenderMk1 => Some(sender_range(boost)),
             ModuleKind::SenderMk2 | ModuleKind::Distributor => Some(sender2_range(boost)),
             ModuleKind::EnergyDistributor => Some(energy_distributor_range(boost)),
+            ModuleKind::FluidMk2 => Some(fluid2_range(boost)),
             ModuleKind::Vacuum => Some(vacuum_range(boost)),
             ModuleKind::Extruder1 => Some(extruder_range(boost)),
             ModuleKind::Extruder2 => Some(extruder2_range(boost)),
@@ -2446,6 +2470,12 @@ pub fn sender2_range(boost: i32) -> i32 {
 /// (`IRangedModule.getCurrentRange` with its `getBaseRange`/`getHardMaxRange`).
 pub fn energy_distributor_range(boost: i32) -> i32 {
     (ENERGY_DIST_BASE_RANGE + boost).clamp(1, ENERGY_DIST_MAX_RANGE)
+}
+
+/// A Fluid Module Mk2's reach: `max(1, min(24, 12 + range_up − range_down))`
+/// (`IRangedModule.getCurrentRange` with `fluid2BaseRange`/`fluid2MaxRange`).
+pub fn fluid2_range(boost: i32) -> i32 {
+    (FLUID2_BASE_RANGE + boost).clamp(1, FLUID2_MAX_RANGE)
 }
 
 /// A Puller Mk2's reach: `max(1, min(24, 12 + range_up − range_down))`
@@ -6315,5 +6345,44 @@ mod tests {
             FluidSettings::new(false, 250),
             "the settings ride beside dir/filter, read only by this kind"
         );
+    }
+
+    #[test]
+    fn a_fluid_module_mk2_is_a_known_targeted_ranged_kind_over_the_mk1_offer() {
+        // `FluidModule2 extends FluidModule1 implements IRangedModule (12/24),
+        // ITargetedModule` with no getMaxTargets override (one target) and the
+        // Mk1's compiled class (`CompiledFluidModule::new`): the same
+        // `transfer_offer`, at one selected block. Its direction names nothing
+        // (`isDirectional` false for a targeted module) and it takes no Stack
+        // Augment, like its Mk1.
+        let kind = ModuleKind::of(ModuleKind::FLUID2);
+        assert_eq!(kind, ModuleKind::FluidMk2);
+        assert_eq!(kind.item(), "modularrouters:fluid_module_2");
+        assert!(kind.is_known());
+        assert!(kind.is_targeted());
+        assert!(!kind.is_sender());
+        assert_eq!(kind.base_range(), Some(12));
+        assert_eq!(kind.max_range(), Some(24));
+        assert_eq!(FLUID2_BASE_RANGE, 12);
+        assert_eq!(FLUID2_MAX_RANGE, 24);
+        assert_eq!(fluid2_range(0), 12);
+        assert_eq!(fluid2_range(1), 13, "one Range Up is one block");
+        assert_eq!(fluid2_range(-11), 1, "never shorter than one block");
+        assert_eq!(fluid2_range(100), 24, "capped at 24");
+        assert_eq!(kind.stack_augment_limit(), None);
+        assert_eq!(kind.augment_limit(&AugmentKind::RangeUp), 12);
+        assert_eq!(kind.augment_limit(&AugmentKind::RangeDown), 11);
+
+        let module = Module::new(kind, Relative::None, Filter::any());
+        assert_eq!(module.current_range(), Some(12));
+        assert!(module.uses_target());
+        // The Mk1 offer, unchanged: at the 20-tick base rate with no Fluid
+        // Upgrades one operation moves a whole bucket.
+        let tank = FluidStore::new("minecraft:water", 1000);
+        assert_eq!(tank.transfer_offer(0, 20, 0), 1000);
+        // The directional Mk1 reaches its neighbour through the opposite face.
+        assert_eq!(opposite_face(NORTH), SOUTH);
+        assert_eq!(opposite_face(EAST), WEST);
+        assert_eq!(opposite_face(UP), DOWN);
     }
 }

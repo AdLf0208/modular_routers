@@ -3,10 +3,10 @@
 Class **content**, tier **machines**, core, priority P0.
 Ported from **Modular Routers** `modularrouters` 13.2.7+mc1.21.1
 (<https://github.com/desht/ModularRouters>, **MIT**, rank 0), Minecraft Java
-1.21.1 NeoForge. Status: `ported-partial` — twenty-five slices, gaps recorded below.
+1.21.1 NeoForge. Status: `ported-partial` — twenty-six slices, gaps recorded below.
 
 **Format since 2026-11-18: the Horizon SDK package** (`horizon-mod.toml` with `api = "0.2"`, one
-`src/lib.rs` `impl Hooks`, content at the package root), version **0.2.25** — 0.2.0 was the SDK
+`src/lib.rs` `impl Hooks`, content at the package root), version **0.2.26** — 0.2.0 was the SDK
 migration that superseded the closed `.hnmod` submission **PR #870**, 0.2.1 the review fixes, 0.2.2
 the recipe/loot repair of 2026-11-21, 0.2.3 the registered-module path of 2026-11-21, 0.2.4 the
 Speed/Stack upgrade items with the router's five upgrade slots, 0.2.5 the ranged Puller Mk2
@@ -25,7 +25,8 @@ Energy Upgrade and the Energy Output Module (2026-12-11, slice 23 below), 0.2.24
 Fluid Module Mk1 — the router's saved tank, the Fluid Transfer Upgrade and the
 neighbour fluid exchange (2026-12-11, slice 24 below), 0.2.25 the Energy
 Distributor Module — the FE buffer split over its selected receivers
-(2026-12-11, slice 25 below). Pin: SDK
+(2026-12-11, slice 25 below), 0.2.26 the Fluid Module Mk2 — the Mk1's move at
+its one selected block, twelve blocks out (2026-12-11, slice 26 below). Pin: SDK
 nightly `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, horizon-mixins
 `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, game 26.3 (0.2.17 and earlier named
 `0a875da91dbbfdcb7ba8c42c11341aa229af51a`, retired: its assets answer 404; the package
@@ -2888,7 +2889,7 @@ binary does not list the port's own tests.
 
 1. **Modules**: `sender_module_3` (**blocked**, see below),
    `extruder_2`, `distributor`, `energy_distributor`,
-   `fluid_module_2`, `activator`, `creative` — and
+   `activator`, `creative` — and
    their settings screens. **`breaker_module` ships** (slice 16, E2E X): it breaks
    the block in its direction with its saved pickaxe and puts the drops that pass
    its filter into the buffer; `MatchType ITEM/BLOCK` decides whether the filter
@@ -2963,7 +2964,13 @@ binary does not list the port's own tests.
    most the module cap against the router's rate allowance. Upstream has
    **no internal tank** — the fluid lives in the buffer container item —
    so the saved tank is this port's stand-in (see slice 24); the world-fluid
-   pickup/pour at a handler-less target and the Mk2 are not this slice.
+   pickup/pour at a handler-less target is not this slice. **`fluid_module_2`
+   ships** (slice 26, E2E AG): the Mk1 at its one selected block
+   (`FluidModule2 extends FluidModule1`, the same `CompiledFluidModule`; the
+   default `getMaxTargets` is one, so there is no multi-target split — the
+   brief's two-cauldron split premise was wrong and was not coded), sneak-selected
+   with a fluid capability through the clicked face as the validity test, at
+   range 12/24 over the same saved tank and offer.
    **`sender_module_3` is `blocked(cross-level-capability)`**: probed in game on 2026-11-23 (see
    *Blocked: the Sender Module Mk3*). The kind, its unlimited target rule and its no-`range=` readout
    all work and a same-level target 60 blocks out receives items, but an End tick cannot reach an
@@ -3039,9 +3046,8 @@ binary does not list the port's own tests.
    Placer and both Fluid modules) is **shown in game on the Placer since slice 15
    (E2E W5) and on the Breaker since slice 16 (E2E X)**; the other three kinds
    (Detector, both Extruders) shipped in slices 17/19/20 with their refusals
-   unit-tested at the implemented kinds, and the Fluid Module Mk1 ships
-   (slice 24) with its no-Stack rule unit-tested at the kind; the Mk2 remains
-   `blocked(module-kind)` — no module in game can show its refusal yet.
+   unit-tested at the implemented kinds, and both Fluid Modules ship
+   (slices 24/26) with the no-Stack rule unit-tested at both kinds.
    **The Regulator Augment ships** (slice 8, E2E P) with the module's saved
    `regulate` amount and upstream's whole-operation rule ("the source must still
    hold at least N after the take"); its `getMaxAugments = 0` half (the Detector
@@ -4645,25 +4651,178 @@ Package 0.2.25: **240,063 B**, SHA-256 `6eed9f99617aa50576a554a2fddaeed365f5813f
 194 entries, no `Cargo.lock`.
 
 
+## Slice 26 (2026-12-11) — the Fluid Module Mk2: the Mk1 at its one selected block (0.2.26)
+
+Slice chosen from this file's own `## Next slice` — gap 1's `fluid_module_2`, gauged first on
+upstream semantics and the pin surface, with `blocked(<symbol>)` per absent piece as the
+brief's stop. Tier fit: **machines**, the ledger row — slice 24's saved tank and `FLUIDS`
+handler at a selected block; no new store, machine or renderer. **The gauge came back
+expressible**, so the slice implements. One brief premise was wrong and was not coded, as in
+slices 17, 19, 20, 21 and 25: the brief's seeded-1000-into-both-cauldrons split does not
+exist upstream (below), and two `level=3` cauldrons need 2000 mB in any case.
+
+**The measurement** (`../_shared/evidence/modularrouters/fluid2/gauge.log`, pin
+`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, jar `modular-routers-13.2.7+mc1.21.1.jar`,
+upstream `a26024345ee5d565bb79bf48e5a7fe37a27bba90`): `FluidModule2 extends FluidModule1
+implements IRangedModule, ITargetedModule` (`FluidModule2.java:9`) — range from
+`CommonConfig` **12/24** (`:18-25`, `CommonConfig.java:118-123`), validity
+`!isEmptyBlock` (`:13-15`), and **no `getMaxTargets` override**, so the default **1**
+(`ITargetedModule.java:34-36`) stands. It compiles through the Mk1's constructor to the
+same `CompiledFluidModule` (`FluidModule1.java:29-31`), whose `execute` acts on
+`getTarget()` — the first (only) target (`CompiledFluidModule.java:52-84`,
+`CompiledModule.java:118-120`) — at the Mk1's `doTransfer` offer (`:186-210`): module cap
+(0 = a bucket) against the router allowance, deducting only what moved. Compile-time
+validity is same-world and `distSqr <= range²` (`CompiledModule.java:136-144`); selection
+sneak-click **replaces** the one stored target (`TargetedModuleAdapter.java:38-43,62-73`,
+save key `MODULE_TARGET_LIST`). There is no share rule distinct from the Mk1's, and no
+iteration over a list. Recipes (jar): shapeless `fluid_module` + `prismarine_shard` → 1,
+and 4× Mk1 + shard → 4 (`fluid_module_2.json`, `fluid_module_2_x4.json`).
+
+### The artefact's rule, re-read
+
+| upstream | what it says | used for |
+|---|---|---|
+| `item/module/FluidModule2` | extends `FluidModule1`; ranged 12/24 (`CommonConfig.fluid2{Base,Max}Range`); targeted, maxTargets default 1; valid target = non-empty block | `ModuleKind::FluidMk2`, `FLUID2_BASE/MAX_RANGE`, `fluid2_range` |
+| `CompiledFluidModule.execute` / `doTransfer` (shared with Mk1) | one `getTarget()`; offer = min(module cap, allowance); deduct only what moved; filter on the fluid | `fluid_target_operation` over the generalised `fluid_operation` (target pos + clicked face) |
+| `CompiledModule.isTargetValid` (:136-144) | same world and within `range²` | the operation's valid-target filter over the single saved `Target` |
+| `TargetedModuleAdapter` single-target path | sneak-click replaces the one stored target | the existing single-target sneak-select (slice 5) with the fluid-capability branch (slice 25's pattern); `/modularrouters target` replaces likewise |
+| jar recipes `fluid_module_2{,_x4}.json` | shapeless Mk1 + prismarine shard → 1 / → 4 | the carried recipes |
+
+### How it works here
+
+- **`src/runtime.rs`** — `ModuleKind::FluidMk2` (known, targeted, ranged 12/24, not a
+  sender); `FLUID2_BASE_RANGE`/`FLUID2_MAX_RANGE` and `fluid2_range`; `opposite_face`
+  (the directional Mk1 now passes the neighbour and its inward face into the shared
+  operation, exactly as it did inline before).
+- **`src/support.rs`** — `fluid_target_operation` in the tick's targeted arm, sharing the
+  cycle's checked-view `FluidStore` with the Mk1: no target, another level or beyond
+  `current_range()` ⇒ no operation; otherwise the slice-24 `fluid_operation` at the
+  selected block through its clicked face (generalised from router-pos+direction to
+  target-pos+face; the Mk1 call passes `step(pos, dir)`/`opposite_face(dir)`). Save:
+  the entry's single `Target` and `Fluid` settings ride the slice 5/24 keys for this
+  kind too; readout `at=<pos> range=<n> fluid=<direction>`; `/modularrouters fluid`
+  sets this kind's direction; sneak-click selection validates the **fluid** capability
+  through the clicked face (deviation below).
+- **Content** — fluid Mk2 item (definition, jar model and jar texture), both shapeless
+  recipes, `modules` tag, lang, creative tab. `craft_check.py` gains the two recipes +
+  two controls (now **36 recipes / 29 controls**).
+
+### Deviations, stated
+
+- **Selection validity is narrower than upstream's.** `FluidModule2.isValidTarget` is
+  merely "not an empty block", which also admits world-fluid blocks this port cannot
+  serve (slice 24's stated world-fluid gap); the port requires a `FLUIDS` capability
+  through the clicked face, as slice 25's energy branch does. A handler-less block
+  simply cannot be selected here.
+- **No two-target behaviour exists to deviate from.** The brief's drain-into-both proof
+  was replaced by the artefact's own shape (below): each seeded bucket drains into the
+  one selected cauldron, and re-targeting replaces the target. Two Mk2 modules in one
+  router are how a player pulls from two sources at once — slice 26's pull rig uses
+  exactly that.
+- The Mk1's slice-24 deviations stand unchanged (saved tank for the buffer item,
+  handler-less world pickup/pour, fluid regulation by amount/percent, filter on the
+  fluid id).
+
+### Harness findings worth recording
+
+- **The counterfactual's build-slot wrapper exited 2** on its own line-791 syntax error
+  *after* releasing the slot (`slice26` selftest log tail); the scenario's own
+  `FAIL`/`EXIT:1` lines are intact and are the verdict the log gate reads. The wrapper
+  file is not this port's to fix here.
+- The launcher game build needed one lock retry (`slice26-launcher-build.log` exit 10,
+  `slice26-launcher-build2.log` exit 0), the slice-21 pattern.
+- The plain-form log gate again read slice 18's regenerated 72 B launch stub
+  `repin-11cd443/e2e-selftest.log` (one line, no verdict); renamed to
+  `e2e-selftest-slice26-stub.txt` with its bytes preserved, the slice-22–25 pattern,
+  so the plain form reads 8/8 verdicts.
+
+### TDD, in the order the ruling asks for
+
+**Red, unit** — two tests (the kind/range/offer rule and the save/readout round trip)
+written before the names existed (`fluid2/slice26-test-red.log`, **10 errors**, exit 101).
+
+**Red, in game** — phase AG written first and run on the shipped **0.2.25** game
+(`modularrouters-e2e/e2e-red-fluid2.log`):
+
+```
+== AG: the Fluid Module Mk2 — one selected block, twelve blocks, the Mk1 offer ==
+FAIL: give modularrouters:fluid_module_2 failed (is the fluid Mk2 in this package?)
+EXIT:1
+```
+
+Then the minimal implementation, then the same phase green.
+
+### In game, at 11cd443 (`tools/e2e.sh`, full leg `modularrouters-e2e/e2e-launcher-0.2.26.log`)
+
+```
+== AG: the Fluid Module Mk2 — one selected block, twelve blocks, the Mk1 offer ==
+  AG after ten operations: push tank none 0/1000, selected cauldron minecraft:water_cauldron[level=3], unselected cauldron minecraft:cauldron, unselected-target minecraft:water 1000/1000 / minecraft:cauldron, module-less minecraft:water 1000/1000 / minecraft:cauldron, range-13 minecraft:water 1000/1000 / minecraft:cauldron, pull tank minecraft:water 1000/1000 from none 0/1000 and none 0/1000
+  AG window 2: push tank none 0/1000, first cauldron minecraft:water_cauldron[level=3], second cauldron minecraft:water_cauldron[level=3], range-13 rig none 0/1000 / minecraft:water_cauldron[level=3], differentials minecraft:water 1000/1000 / minecraft:cauldron and minecraft:water 1000/1000 / minecraft:cauldron
+  fluid module Mk2: a fluid module Mk1 and a prismarine shard, shapeless -> {"count": 1, "item": "modularrouters:fluid_module_2", "slot": 200}
+  fluid module Mk2 x4: four fluid module Mk1s and a prismarine shard, shapeless, four at a time -> {"count": 4, "item": "modularrouters:fluid_module_2", "slot": 200}
+PASS: … EXIT:0
+```
+
+**Why the assertions can fail.** (1) The 0.2.25 run above refuses the item (`EXIT:1`).
+(2) **The fluid numbers are exact and parsed** from `/modularrouters info` and block
+state: a seeded 1000 mB tank drains to `none 0/1000` into the sneak-selected cauldron
+(`level=3`) while the unselected cauldron ten/twelve blocks out stays
+`minecraft:cauldron` — a two-target split, an adjacency scan or a direction fallback
+each read different numbers and fail. (3) Window 2 re-seeds and re-targets: the second
+cauldron reaches `level=3` and the first stays — a module that kept its first target
+fails. (4) The **13-block boundary**: nothing moves at range=12, then one Range Up
+augment (range=13) drains it — the reach is the module's, not the harness's.
+(5) The **no-target** and **module-less** rigs keep their seeded `1000/1000` with empty
+cauldrons in both windows. (6) The pull rig ends at exactly `1000/1000` with both
+500 mB sources at `none 0/1000` — a one-source pull cannot produce that pair.
+`SELFTEST=fluid_module_2` inverts the selected cauldron (`FAIL: SELFTEST: the selected
+cauldron holds a bucket of water, so the check is alive`, `EXIT:1`,
+`modularrouters-e2e/e2e-selftest-fluid-module-2-0.2.26.log`), and the unmodded control
+game in the same leg knows neither block nor item. No screenshot oracle in this leg
+(assertions are parsed `info`/block-state values, headless); nothing visual is claimed.
+
+### Ladder (every compile step in a `build-slot.sh` lease, `CARGO_INCREMENTAL=0`; BUILD_LOCAL was set only for the scoped rustfmt write and the launcher game build, as every slice's has — they drive the local tree/launcher cache the remote runner cannot)
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| gauge | jar/upstream fluid-Mk2 read + port surface inventory | single-target Mk1 semantics expressible over slice-24 tank; brief's split premise corrected; verdict: implement | `fluid2/gauge.log` |
+| red, unit | `cargo test --offline` before the names existed | **10 errors**, exit 101 | `fluid2/slice26-test-red.log` |
+| red, in game | `tools/e2e.sh` phase AG on the **0.2.25** game | `give modularrouters:fluid_module_2 failed`, `FAIL`, `EXIT:1` | `modularrouters-e2e/e2e-red-fluid2.log` |
+| tests | `cargo test --offline` | **144 passed**, 0 failed | `fluid2/slice26-test.log` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings (after one `too_many_arguments` expect) | `fluid2/slice26-clippy2.log` |
+| format | scoped rustfmt write + `cargo fmt --check` | exit 0, empty diff | `fluid2/slice26-fmt-write.log`, `slice26-fmt-check2.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` (twice) | second build `cmp`-identical, **244,377 B** | `fluid2/slice26-build.log`, `slice26-build-second.log` |
+| registry check | `cargo horizon-mod check modularrouters.hmod` (`HORIZON_SDK_BASE=…/sdk/11cd443/channel`) | `modularrouters 0.2.26 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, exit 0 | `fluid2/slice26-check.log` |
+| fits the pin | `… fits modularrouters.hmod --build 11cd443…` | `11cd443  made for`, exit 0; **200 entries**, no `Cargo.lock` | `fluid2/slice26-check.log` |
+| gate | `python3 ports/tools/verify-sdk-package.py modularrouters` | **1/1**, exit 0 | `fluid2/slice26-verify-sdk.log` |
+| manifest bump | `launcher-game.sh build modularrouters` (scoped `BUILD_LOCAL=1`; one launcher-lock retry) | `native build … on 11cd443: modularrouters 0.2.26` | `fluid2/slice26-launcher-build2.log` |
+| focused leg | `ONLY=Y tools/e2e.sh` (AG + the M–AF regressions outside the gate) | **PASS** + `EXIT:0`, AG numbers exact, recipes craft | `modularrouters-e2e/e2e-fluid2-focused-0.2.26.log` |
+| the leg | `tools/e2e.sh` (full, phases A–AG, J1–J4, K, L, control leg) | **PASS** + `EXIT:0` | `modularrouters-e2e/e2e-launcher-0.2.26.log` |
+| the counterfactual | `SELFTEST=fluid_module_2 ONLY=Y tools/e2e.sh` | `FAIL: SELFTEST: the selected cauldron holds a bucket of water…` + `EXIT:1` (build-slot wrapper then exited 2 on its own syntax error; see Harness findings) | `modularrouters-e2e/e2e-selftest-fluid-module-2-0.2.26.log` |
+| the logs | `check-e2e-logs.py modularrouters --strict` and `… modularrouters-e2e --strict` | exit 0 (see this session) | this session |
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-port
+
+Package 0.2.26: **244,377 B**, SHA-256 `7863285344299545e68063b1e1f82f822f57aea604beda1db40556204315b87f`,
+200 entries, no `Cargo.lock`.
+
 ## Next slice
 
-The **Fluid Module Mk2** (`fluid_module_2`), per slice 24's order: the targeted,
-ranged (12/24) sibling of slice 24's Mk1 over the same saved tank and `FLUIDS`
-handler — no new store is needed. Its selection half is the one this slice just
-proved for energy (`Targets` list, sneak-select with the fluid capability as the
-validity test, `/modularrouters target` list behaviour), and its per-operation
-offer is the Mk1's `transfer_offer` (module cap against the router's rate
-allowance), pushed to or pulled from each selected block in turn. Tier fit:
-**machines** — the router's saved tank and a capability move; no new machine or
-renderer. The in-game assertion that would prove it: a router whose tank holds a
-seeded 1000 mB with the Mk2 set `from_router` over two selected cauldrons drains
-into both (each reading `minecraft:water_cauldron[level=3]`, tank `none 0/1000`
-by parsed `/modularrouters info` and block state on all three), a pull-direction
-rig fills its tank from two selected sources, an unselected cauldron and a
-module-less rig stay put as the differentials, and `SELFTEST=fluid_module_2`
-inverts the drain to `FAIL`/`EXIT:1`. Behind it, `activator` stays behind the
-pin's missing callable item-use, and `sender_module_3` stays
-`blocked(cross-level-capability)`.
+The **Activator Module** (`activator`), per the order recorded since slice 24 — gauged
+first on the pin's callable item-use surface, with `blocked(<symbol>)` as the stop if it
+is still absent, exactly as slices 22–26 gauged theirs. It is gap 1's last unshipped
+module that is not `sender_module_3`'s cross-level block (and the `creative` module
+behind it). Tier fit: **machines** — a directional module over the router's buffer and
+the block its direction names; no new machine or renderer. The in-game assertion that
+would prove it (once the gauge finds the surface): a router whose buffer holds a
+usable item (a bucket, a snowball) with the activator in its direction aimed at an
+empty block/liquid target uses that item the way upstream's `CompiledActivatorModule`
+does — the parsed result block/state and the buffer count before and after — with a
+module-less rig and a non-usable buffer item as the differentials, and a
+`SELFTEST=activator` inversion to `FAIL`/`EXIT:1`. If the gauge still finds no
+callable item-use, the slice stops as `blocked(callable-item-use)` with the 0.2.26 legs
+green and no package change, and the queue moves to the next family's gauge.
+`sender_module_3` stays `blocked(cross-level-capability)`.
 
 ### Historical (superseded) next-slice text
 

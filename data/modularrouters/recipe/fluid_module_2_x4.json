@@ -1,0 +1,12 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    "modularrouters:fluid_module",
+    "modularrouters:fluid_module",
+    "modularrouters:fluid_module",
+    "modularrouters:fluid_module",
+    "minecraft:prismarine_shard"
+  ],
+  "result": { "count": 4, "id": "modularrouters:fluid_module_2" }
+}

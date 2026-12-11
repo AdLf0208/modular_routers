@@ -39,9 +39,9 @@ use crate::runtime::{
     detector_emissions, distributor_choice, drop_point, emission_signal, energy_capacity,
     extruder_break_offset, extruder_place_offset, extruder_should_extend, extruder2_template,
     face_of_normal, facing_for_placement, facing_of_state, fling_velocity, in_range,
-    is_operation_tick, items_per_operation, parse_pos, phase_of, pick_drop, pick_place, pick_pull,
-    pick_send, pick_void, plan_player_insert, scan_positions, send_quota, side_towards, step,
-    tick_rate, tool_tier, uuid_from_text, uuid_text, vacuum_box, vacuum_centre,
+    is_operation_tick, items_per_operation, opposite_face, parse_pos, phase_of, pick_drop,
+    pick_place, pick_pull, pick_send, pick_void, plan_player_insert, scan_positions, send_quota,
+    side_towards, step, tick_rate, tool_tier, uuid_from_text, uuid_text, vacuum_box, vacuum_centre,
 };
 
 /// The router block (and its item).
@@ -1087,7 +1087,7 @@ fn write_modules(nbt: &mut Compound, modules: &[Module]) {
             if matches!(module.kind, ModuleKind::Player) {
                 write_player(&mut entry, module.player_settings(), module.player_owner());
             }
-            if matches!(module.kind, ModuleKind::Fluid) {
+            if matches!(module.kind, ModuleKind::Fluid | ModuleKind::FluidMk2) {
                 write_fluid_settings(&mut entry, module.fluid_settings());
             }
             if !module.augments().is_empty() {
@@ -2787,13 +2787,58 @@ fn energy_distributor_operation(
     worked
 }
 
+/// One Fluid Module Mk2 operation (`CompiledFluidModule.execute` at its one
+/// selected block): the Mk1's move at the block the player selected, reached
+/// through the face they clicked (`ModuleTarget`), inside the module's reach
+/// (`CompiledModule.isTargetValid`: same world, `distSqr <= range²` at the
+/// current 12–24 range). With no selected block it does nothing — upstream's
+/// `getTarget()` is null and the module is skipped; it never falls back to
+/// the block beside the router.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the operation's eight facts travel together from the tick, as the readout's do"
+)]
+fn fluid_target_operation(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    module: &Module,
+    tank: &mut FluidStore,
+    fluid_upgrades: u32,
+    rate: u32,
+    dimension: &str,
+) -> bool {
+    let Some(target) = &module.target else {
+        return false;
+    };
+    let Some(range) = module.current_range() else {
+        return false;
+    };
+    if !target.same_world(dimension) || !in_range(pos, target.pos, range) {
+        return false;
+    }
+    fluid_operation(
+        host,
+        level,
+        target.pos,
+        target.face,
+        module,
+        tank,
+        fluid_upgrades,
+        rate,
+    )
+}
+
 /// One Fluid Module operation (`CompiledFluidModule.execute` against a
-/// neighbour fluid handler): pull into the tank (`to_router`, the default)
+/// fluid handler): pull into the tank (`to_router`, the default)
 /// or push the tank out (`from_router`), at most the module cap against the
-/// router's rate allowance for this operation. The filter tests the fluid
+/// router's rate allowance for this operation, at `target_pos` reached
+/// through `target_face` (the Mk1 passes the adjacent block and the face
+/// toward the router; the Mk2 passes its selected block and clicked face).
+/// The filter tests the fluid
 /// id (upstream's `FluidMatcher` tests the contained fluid; this port's
 /// filter lists ids, so a whitelist naming the fluid id is its stand-in).
-/// Nothing moves without a neighbour handler: the world-fluid pickup and
+/// Nothing moves without a handler: the world-fluid pickup and
 /// pour at a handler-less target are a stated gap.
 #[expect(
     clippy::too_many_arguments,
@@ -2802,8 +2847,8 @@ fn energy_distributor_operation(
 fn fluid_operation(
     host: &mut dyn ServerHost,
     level: LevelRef,
-    pos: Pos,
-    face: usize,
+    target_pos: Pos,
+    target_face: usize,
     module: &Module,
     tank: &mut FluidStore,
     fluid_upgrades: u32,
@@ -2814,12 +2859,9 @@ fn fluid_operation(
     if offer == 0 {
         return false;
     }
-    let Some(handler) = level.capability(
-        host,
-        &FLUIDS,
-        step(pos, face),
-        Some(Direction::ALL[face].opposite()),
-    ) else {
+    let Some(handler) =
+        level.capability(host, &FLUIDS, target_pos, Some(Direction::ALL[target_face]))
+    else {
         return false;
     };
     if settings.to_router {
@@ -2955,6 +2997,19 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
                 }
                 ran
             }
+            // A fluid Mk2 is the Mk1 at its one selected block
+            // (`ITargetedModule`, so its direction names nothing): the same
+            // saved tank and offer, at up to twelve blocks.
+            ModuleKind::FluidMk2 => fluid_target_operation(
+                host,
+                level,
+                pos,
+                module,
+                &mut fluid_tank,
+                upgrades.fluid(),
+                u32::try_from(rate).unwrap_or(u32::MAX),
+                &dimension,
+            ),
             // An energy distributor pushes/pulls FE over its selected blocks
             // (`ITargetedModule`, so its direction names nothing), splitting
             // one share over every valid target from the cycle's FE store.
@@ -3080,8 +3135,8 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
                     ModuleKind::Fluid => fluid_operation(
                         host,
                         level,
-                        pos,
-                        face,
+                        step(pos, face),
+                        opposite_face(face),
                         module,
                         &mut fluid_tank,
                         upgrades.fluid(),
@@ -3385,8 +3440,12 @@ fn select_target(
 
 /// The target a sneak-click selects for `item`: the Energy Distributor's
 /// valid target holds an energy capability through the clicked face
-/// (`EnergyDistributorModule.isValidTarget`), where every other targeted
-/// module's holds an inventory (`ITargetedModule.isValidTarget` default).
+/// (`EnergyDistributorModule.isValidTarget`) and the Fluid Mk2's a fluid
+/// capability through the clicked face (upstream's `FluidModule2.isValidTarget`
+/// is merely "not an empty block", which also admits the world-fluid blocks
+/// this port's stated gap does not serve — the narrower fluid test is the
+/// deviation recorded with slice 26), where every other targeted module's
+/// holds an inventory (`ITargetedModule.isValidTarget` default).
 fn select_any_target(
     item: &str,
     host: &mut dyn ServerHost,
@@ -3397,6 +3456,12 @@ fn select_any_target(
     if matches!(ModuleKind::of(item), ModuleKind::EnergyDistributor) {
         let face = face_of_normal(normal)?;
         level.capability(host, &ENERGY, pos, Some(Direction::ALL[face]))?;
+        let dimension = level.dimension().id(&*host)?;
+        return Some(Target::new(pos, face, &dimension));
+    }
+    if matches!(ModuleKind::of(item), ModuleKind::FluidMk2) {
+        let face = face_of_normal(normal)?;
+        level.capability(host, &FLUIDS, pos, Some(Direction::ALL[face]))?;
         let dimension = level.dimension().id(&*host)?;
         return Some(Target::new(pos, face, &dimension));
     }
@@ -3984,7 +4049,9 @@ fn module_line(
     // A fluid module's direction field is the module screen's; the readout
     // names it the way the player module's is named.
     let fluid = match module.kind {
-        ModuleKind::Fluid => format!(" fluid={}", module.fluid_settings().direction_name()),
+        ModuleKind::Fluid | ModuleKind::FluidMk2 => {
+            format!(" fluid={}", module.fluid_settings().direction_name())
+        }
         _ => String::new(),
     };
     // `CompiledModule.getItemsPerTick`: a module holding Stack Augments moves a
@@ -4737,7 +4804,7 @@ fn set_fluid(
     };
     let mut refused = false;
     let applied = edit_module(host, level, pos, slot, |module| {
-        if !matches!(module.kind, ModuleKind::Fluid) {
+        if !matches!(module.kind, ModuleKind::Fluid | ModuleKind::FluidMk2) {
             refused = true;
             return false;
         }
@@ -6902,5 +6969,47 @@ mod tests {
         );
         let lines = summary_with_fluid(lines, &FluidStore::default());
         assert!(lines[0].ends_with("fluid none 0/1000 mB"), "{}", lines[0]);
+    }
+
+    #[test]
+    fn a_fluid_module_mk2s_target_and_direction_survive_the_save() {
+        // The Mk2's selected block rides the single `Target` entry (its
+        // `getMaxTargets` is one, so no list) beside its `Fluid` settings:
+        // what the tick reads back is what the sneak-click chose, and its
+        // readout line names the block, the reach and the direction.
+        use crate::runtime::{FluidSettings, FluidStore};
+        let mut module = Module::new(ModuleKind::FluidMk2, Relative::None, Filter::any())
+            .with_fluid_settings(FluidSettings::new(false, 0));
+        module.target = Some(Target::new([462, 100, -10], 2, "minecraft:the_end"));
+        let mut nbt = Compound::new();
+        write_modules(&mut nbt, std::slice::from_ref(&module));
+        let read = read_modules(&nbt);
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].kind, ModuleKind::FluidMk2);
+        assert_eq!(read[0].target, module.target);
+        assert_eq!(read[0].fluid_settings(), FluidSettings::new(false, 0));
+
+        let lines = describe(
+            [462, 100, 0],
+            Facing::North,
+            false,
+            &[module],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
+        let lines = summary_with_fluid(lines, &FluidStore::new("minecraft:water", 1000));
+        assert!(
+            lines[0].ends_with("fluid minecraft:water 1000/1000 mB"),
+            "{}",
+            lines[0]
+        );
+        assert_eq!(
+            lines[1],
+            "module 0 at 462,100,0: modularrouters:fluid_module_2 dir=none target=none \
+             at=462,100,-10 range=12 fluid=from_router filter blacklist none"
+        );
     }
 }

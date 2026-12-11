@@ -17,6 +17,7 @@
     "modularrouters:player_module",
     "modularrouters:energy_output_module",
     "modularrouters:energy_distributor_module",
-    "modularrouters:fluid_module"
+    "modularrouters:fluid_module",
+    "modularrouters:fluid_module_2"
   ]
 }
