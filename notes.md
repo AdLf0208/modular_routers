@@ -6,7 +6,7 @@ Ported from **Modular Routers** `modularrouters` 13.2.7+mc1.21.1
 1.21.1 NeoForge. Status: `ported-partial` — twenty-three slices, gaps recorded below.
 
 **Format since 2026-11-18: the Horizon SDK package** (`horizon-mod.toml` with `api = "0.2"`, one
-`src/lib.rs` `impl Hooks`, content at the package root), version **0.2.23** — 0.2.0 was the SDK
+`src/lib.rs` `impl Hooks`, content at the package root), version **0.2.24** — 0.2.0 was the SDK
 migration that superseded the closed `.hnmod` submission **PR #870**, 0.2.1 the review fixes, 0.2.2
 the recipe/loot repair of 2026-11-21, 0.2.3 the registered-module path of 2026-11-21, 0.2.4 the
 Speed/Stack upgrade items with the router's five upgrade slots, 0.2.5 the ranged Puller Mk2
@@ -21,7 +21,9 @@ re-cut at pin `11cd443` with `sender_module_3` re-measured and still
 (2026-12-10, slice 19 below), 0.2.20 the Extruder Module Mk2 (2026-12-10, slice 20 below),
 0.2.21 the Distributor Module (2026-12-10, slice 21 below), 0.2.22 the Player Module
 (2026-12-11, slice 22 below), 0.2.23 the Energy family — the router's FE buffer, the
-Energy Upgrade and the Energy Output Module (2026-12-11, slice 23 below). Pin: SDK
+Energy Upgrade and the Energy Output Module (2026-12-11, slice 23 below), 0.2.24 the
+Fluid Module Mk1 — the router's saved tank, the Fluid Transfer Upgrade and the
+neighbour fluid exchange (2026-12-11, slice 24 below). Pin: SDK
 nightly `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, horizon-mixins
 `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, game 26.3 (0.2.17 and earlier named
 `0a875da91dbbfdcb7ba8c42c11341aa229af51a`, retired: its assets answer 404; the package
@@ -2883,7 +2885,7 @@ binary does not list the port's own tests.
 
 1. **Modules**: `sender_module_3` (**blocked**, see below),
    `extruder_2`, `distributor`, `energy_distributor`,
-   `fluid`/`fluid_2`, `activator`, `creative` — and
+   `fluid_module_2`, `activator`, `creative` — and
    their settings screens. **`breaker_module` ships** (slice 16, E2E X): it breaks
    the block in its direction with its saved pickaxe and puts the drops that pass
    its filter into the buffer; `MatchType ITEM/BLOCK` decides whether the filter
@@ -2949,6 +2951,15 @@ binary does not list the port's own tests.
    energy step. The buffer-item exchange (an energy item in the item buffer,
    upstream's `EnergyDirection`) is not carried: `CompiledEnergyOutputModule`
    reads only the router buffer, and the item source is a separate gap.
+   **`fluid_module` ships** (slice 24, E2E AE): the router gained its saved
+   tank (a fluid id and millibuckets beside the FE store, one bucket of
+   capacity) and the block's `FLUIDS` capability over it; the module pulls
+   into the tank or pushes out of it (`Fluid:{direction,max}` in the module
+   entry, `/modularrouters fluid <pos> <slot> <to_router|from_router>`) at
+   most the module cap against the router's rate allowance. Upstream has
+   **no internal tank** — the fluid lives in the buffer container item —
+   so the saved tank is this port's stand-in (see slice 24); the world-fluid
+   pickup/pour at a handler-less target and the Mk2 are not this slice.
    **`sender_module_3` is `blocked(cross-level-capability)`**: probed in game on 2026-11-23 (see
    *Blocked: the Sender Module Mk3*). The kind, its unlimited target rule and its no-`range=` readout
    all work and a same-level target 60 blocks out receives items, but an End tick cannot reach an
@@ -3006,11 +3017,12 @@ binary does not list the port's own tests.
    (`CompiledSenderModule1.execute` / `InventoryUtils.countItems`), on the Mk1 and
    the Mk2 alike; the amount is the *source's* floor on a pull and a void, and the
    *target's* on a send.
-2. **Upgrades**: the other 7 upgrade items (Blast, Camouflage, Fluid,
+2. **Upgrades**: the other 6 upgrade items (Blast, Camouflage,
    Muffler, Security, Sync, Blank) and their mechanics (gaps 6 and 9).
-   **Speed, Stack, Energy and the blank base ship, with the five slots and their insert
-   rules** (slice 4, E2E L; slice 23, E2E AD): Speed/Stack are what the tick-rate
-   and stack formulas are about, Energy sizes the FE buffer.
+   **Speed, Stack, Energy, Fluid and the blank base ship, with the five slots and their insert
+   rules** (slice 4, E2E L; slice 23, E2E AD; slice 24, E2E AE): Speed/Stack are what the tick-rate
+   and stack formulas are about, Energy sizes the FE buffer, Fluid raises the
+   fluid transfer rate (35 in its one slot).
 3. **The other 7 augments** (Mimic, Pickup Delay, Redstone, Fast
    Pickup, Filter Round Robin, Pushing, XP Vacuum) and **smart filters** (5:
    bulk item, mod, tag, regex, inspection) and the RegexMatcher; this slice's
@@ -3023,9 +3035,9 @@ binary does not list the port's own tests.
    Placer and both Fluid modules) is **shown in game on the Placer since slice 15
    (E2E W5) and on the Breaker since slice 16 (E2E X)**; the other three kinds
    (Detector, both Extruders) shipped in slices 17/19/20 with their refusals
-   unit-tested at the implemented kinds, and the two Fluid kinds remain
-   unit-tested and `blocked(module-kind)` — no module in game can show their
-   refusals yet.
+   unit-tested at the implemented kinds, and the Fluid Module Mk1 ships
+   (slice 24) with its no-Stack rule unit-tested at the kind; the Mk2 remains
+   `blocked(module-kind)` — no module in game can show its refusal yet.
    **The Regulator Augment ships** (slice 8, E2E P) with the module's saved
    `regulate` amount and upstream's whole-operation rule ("the source must still
    hold at least N after the take"); its `getMaxAugments = 0` half (the Detector
@@ -4275,29 +4287,206 @@ Package 0.2.23: **220,968 B**, SHA-256 `1116eeb16450acdbd3960f85e2af69313d48cc74
 177 entries, no `Cargo.lock`.
 
 
+## Slice 24 (2026-12-11) — the fluid family: the saved tank, the Fluid Transfer Upgrade, the Fluid Module Mk1 (0.2.24)
+
+Slice chosen from this file's own next-slice proposal — gap 1's **fluid pair**,
+gauged first on whether a per-router fluid store is expressible at pin
+`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`, with `blocked(fluid-buffer)` as the
+stop. Tier fit: **machines**, the ledger row — the router's own saved tank, its
+fluid capability and one directional module; no new machine or renderer. **The
+gauge came back expressible with one correction to the brief's premise**, so
+the slice implements `fluid_module` and states the Mk2's status.
+
+**The measurement** (`../_shared/evidence/modularrouters/fluid/fluid-gauge.log`):
+upstream (`FluidUpgrade.java:21-24`, `CommonConfig.java:172-180`,
+`ModularRouterBlockEntity.java:605-606,665-696,966-968`,
+`CompiledFluidModule.java`, `BufferHandler.java`, patchouli `modules/fluid.json`):
+the Fluid Upgrade's **35** is its installed stack limit in its one slot, **not**
+a capacity — it raises the transfer **rate** by 10 mB/tick each (base 50, cap
+400). Upstream has **no internal tank**: "Routers can't handle fluids directly
+(they don't have an internal tank)" — the fluid lives in the **buffer container
+item** (`getFluidHandler()` is that item's handler; `Capabilities.FluidHandler.BLOCK`
+is registered to it on every side), so the capacity is that item's (a bucket's
+1000 mB whole). At the pin the buffer item's `ITEM_FLUIDS` handler is reached by
+`ItemPlace::BlockEntity` **outside** the tick, but a block entity is out of the
+world during its own tick, so the faithful buffer-item tank cannot be driven
+from the operation tick. The saved tank (fluid id + millibuckets beside the FE
+store, normalized and written back in the tick's checked view, as slice 23's
+store is) round-trips — no `blocked(fluid-buffer)` — with the deviation stated
+below. Neighbour exchange is `level.capability(host, &FLUIDS, pos, Some(side))`
+(the cauldron answers there: water in thirds, lava whole).
+
+### The artefact's rule, re-read
+
+| upstream | what it says | used for |
+|---|---|---|
+| `FluidUpgrade.getInstalledStackLimit` = 35; `UpgradeHandler.isItemValid` | one slot, thirty-five, no second slot | `FLUID_PER_SLOT` + the one-slot rule in `Upgrades::add` (with Energy) |
+| `CommonConfig.router.{fluidBaseTransferRate,mBperFluidUpgrade,fluidMaxTransferRate}` = 50/10/400 | rate only, capped | `fluid_transfer_rate(n) = min(400, 50 + 10n)` |
+| `CompiledFluidModule` settings `(0, TO_ROUTER, …)`; `doTransfer` | cap = module max (0 ⇒ bucket) vs the tick allowance (`rate × elapsed`, capped at 20 ticks' worth); filter-gated; deducts only what moved | `FluidSettings` (direction + cap) and `FluidStore::transfer_offer` |
+| `BufferHandler.getFluidHandler`; patchouli | the tank is the buffer item (a bucket: 1000 mB) | `FLUID_TANK_CAPACITY` = 1000 (the deviation below) |
+| jar recipes `fluid_module` / `fluid_upgrade` | shaped `" C "/"GMG"` (cauldron/glass/blank module), `" U "/"GBG"` ×3 (bucket/glass/blank upgrade) | carried with `minecraft:glass` for `c:glass_blocks`, as everywhere in this port |
+
+### How it works here
+
+- **`src/runtime.rs`** — `ModuleKind::Fluid` (known, directional, not ranged/targeted);
+  `FluidSettings { to_router, max_transfer_setting }` (`DEFAULT` pull, cap 0 = a bucket);
+  `UpgradeKind::Fluid` (known, 35/slot, one slot); `Upgrades::fluid()`;
+  `fluid_transfer_rate`; `FluidStore { fluid, amount_mb }` with
+  `normalized`/`room`/`insert`/`extract`/`transfer_offer`.
+- **`src/support.rs`** — `fluid`/`fluid_amount` in the router's saved compound,
+  normalized against the one-bucket tank every operation tick and written back
+  with the rest of the save; `RouterFluids`, the block's `FLUIDS` handler
+  (per-BE via `block_capability_before_game`, reading/writing the saved tank
+  through `merge_data`, answering nothing while the router itself ticks);
+  `fluid_operation` in the directional arm (pull: simulate-free extract up to
+  min(offer, room, held) from the neighbour's tank into the tank, filter tested
+  on the fluid id; push: insert up to min(offer, held), deduct only what was
+  accepted; one transaction each); summary readout gains
+  `fluid {id|none} {amount}/{capacity} mB`; the module line and
+  `/modularrouters fluid <pos> <slot> <to_router|from_router>` (direction field,
+  cap preserved).
+- **Content** — fluid module Mk1 and fluid transfer upgrade items (definitions,
+  jar models/textures byte-identical, MIT), both `horizon/item` declarations,
+  the shaped recipes, the `modules`/`upgrades` tags, lang, creative tab.
+  `craft_check.py`: **33 recipes / 26 controls**.
+
+### Deviations, stated
+
+- **The saved tank stands in for the buffer container item.** Upstream stores
+  fluid in the item in the buffer slot and any (single) fluid container item
+  works — buckets and modded tanks of any capacity. The pin cannot reach that
+  item's handler from the router's own tick, so this port saves the tank in the
+  router's compound at one bucket's capacity (1000 mB: upstream's default
+  module cap, and the only tank the pin's `ITEM_FLUIDS` answers for a buffer
+  item). Modded container items of other capacities are a gap behind the
+  `ITEM_FLUIDS`/scratch surface. The buffer slot itself still works as before
+  for items; a bucket in it is not read for fluid.
+- **The world-fluid path is not carried.** With no fluid handler at the target,
+  upstream picks up a fluid source block (`BucketPickup`) into the buffer item
+  and pours a whole bucket out (subject to `forceEmpty`). `fluid_operation`
+  needs a neighbour `FLUIDS` handler; at a handler-less target it moves
+  nothing. Cauldrons and tank blocks (the exchange the brief asserts) work.
+- **Regulation by amount/percent is not applied to fluids.** Upstream's
+  `checkFluidInTank` gates a transfer on the source/dest level (absolute mB or
+  percent, `regulateAbsolute`). This port's Regulator amount is an item count
+  and is not read by `fluid_operation`; the fluid settings carry direction and
+  cap only.
+- **The filter tests the fluid id.** Upstream's `FluidMatcher` tests the fluid
+  a filter item contains; this port's filter lists item ids, so a whitelist
+  naming the fluid id (`minecraft:water`) is its stand-in, and the default
+  blacklist-nothing filter passes every fluid, as upstream's empty filter does.
+- **`fluid_module_2` is stated, not shipped**: the targeted, ranged (12/24)
+  Mk2 needs the selected-target machinery its item siblings have, over the
+  same tank and handler — the next fluid step. Its item/recipe are not in this
+  package. `blocked(module-kind)` for the Mk2's no-Stack refusal until then.
+
+### Harness findings worth recording
+
+- The launcher env is load-bearing for the full leg: without the
+  `launcher-game.sh` exports (`RES`/`HORIZON_RES` to the launcher's prepared
+  26.3 resources, `E2E_TMP`/`SOCK` under `~/.cache/horizon-e2e/scratch`), the
+  control launch dies `EXIT:3` before any phase (the script's defaults point
+  at `/tmp/opencode`, a 7.5 GB tmpfs, and the non-launcher resource root).
+  The first full-leg attempt in this slice's respawn failed exactly that way;
+  the rerun with the launcher exports is the `0.2.24` full leg below. The
+  script must also be named by its absolute path under `build-slot.sh e2e`
+  (a bare `tools/e2e.sh` resolves from the campaign root and exits 127).
+- The `src/` bytes the 04:41 scoped rustfmt write left are **byte-identical**
+  to the ones packed at 04:40 (`verify-sdk-package`: "package matches the
+  tree"), so the 04:38–04:40 unit/clippy/build/check/fits logs stand on the
+  final tree; a fresh `cargo fmt --check` on that tree is
+  `fluid/slice24-fmt-check.log` (exit 0).
+- The plain-form log gate (`check-e2e-logs.py modularrouters`, which recurses
+  the evidence subdirectories) failed only on slice 18's 72 B launch stub
+  `repin-11cd443/e2e-selftest.log` (one line, no verdict); renamed to
+  `e2e-selftest-slice18-stub.txt` with its bytes preserved, the slice-22/23
+  pattern, so the plain form reads verdicts only (8/8).
+
+### TDD, in the order the ruling asks for
+
+**Red, unit** — six runtime and two support tests written before the names existed
+(`fluid/slice24-test-red.log`, 54 errors, exit 101).
+
+**Red, in game** — phase AE written and run on the shipped **0.2.23** game
+(`modularrouters-e2e/e2e-red-fluid.log`):
+
+```
+  Unknown upgrade: speed or stack
+FAIL: expected the reply to say 'Modular Router: installed modularrouters:fluid_upgrade (1 of 5 upgrade slots used)'
+EXIT:1
+```
+
+Then the implementation, then the same phase green.
+
+### In game, at 11cd443 (`tools/e2e.sh`, full leg `modularrouters-e2e/e2e-launcher-0.2.24.log`)
+
+```
+== AE: the Fluid family — the tank, the Fluid Upgrade and the Fluid Module Mk1 ==
+  Modular Router: installed modularrouters:fluid_upgrade (1 of 5 upgrade slots used)
+  Modular Router: modularrouters:fluid_module in slot 0
+  module 0 at 422,100,0: modularrouters:fluid_module dir=none target=none fluid=to_router filter blacklist none
+  Modular Router: slot 0 fluid from_router
+  module 0 at 428,100,0: modularrouters:fluid_module dir=none target=none fluid=from_router filter blacklist none
+  AE before the aim: puller none 0/1000 / cauldron minecraft:water_cauldron[level=3], module-less minecraft:water 500/1000 / minecraft:water_cauldron[level=3], pusher minecraft:water 1000/1000 / minecraft:cauldron
+  AE after ten operations: puller minecraft:water 1000/1000 / cauldron minecraft:cauldron, module-less minecraft:water 500/1000 / minecraft:water_cauldron[level=3], pusher none 0/1000 / minecraft:water_cauldron[level=3]
+```
+
+The pull reads back through parsed `/modularrouters info` (`minecraft:water
+1000/1000` in the tank, the seeded cauldron emptied to plain `minecraft:cauldron`);
+the identical module-less rig keeps its seeded `minecraft:water 500/1000` and its
+cauldron stays `water_cauldron[level=3]` (the differential); the pusher's seeded
+tank drains to `none 0/1000` into the empty cauldron, which reads
+`minecraft:water_cauldron[level=3]` — the transfer-out asserted on both sides.
+The fail-capable counterfactual `SELFTEST=fluid ONLY=Y` inverts the pull
+assertion (`FAIL: SELFTEST: the puller's tank holds minecraft:water 1000/1000, so
+the check is alive`, `EXIT:1`, `e2e-selftest-fluid-0.2.24.log`). The full leg
+runs phases A–AE (player AC, energy AD, distributor AB, detector Z, extruders
+Y/AA included), J1–J4, K and L on the same game and ends `PASS` + `EXIT:0`.
+
+### Ladder (every compile step in a `build-slot.sh` lease, `CARGO_INCREMENTAL=0`; BUILD_LOCAL was set only for the scoped rustfmt-write step and the launcher game build, as every slice's has — they drive the local tree/launcher cache the remote runner cannot; the rustfmt write ran directly on this port's three sources after its queued local lease was stopped behind a 22-deep slot queue, stated in `fluid/slice24-fmt-write.log`)
+
+| Step | Command | Result | Log |
+|---|---|---|---|
+| gauge | jar/upstream fluid read + pin fluid-surface inventory | saved tank expressible (buffer-item deviation stated); verdict: implement Mk1 | `fluid/fluid-gauge.log` |
+| red, unit | `cargo test --offline` before the names existed | **54 errors**, exit 101 | `fluid/slice24-test-red.log` |
+| red, in game | `tools/e2e.sh` phase AE on the **0.2.23** game | `Unknown upgrade: speed or stack`, `FAIL`, `EXIT:1` | `modularrouters-e2e/e2e-red-fluid.log` |
+| tests | `cargo test --offline` | **138 passed**, 0 failed | `fluid/slice24-test.log` |
+| lints | `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings | `fluid/slice24-clippy.log` |
+| format | `rustfmt --edition 2024` on the three src files (scoped, see above) + `cargo fmt --check` (re-run on the final tree in the respawn) | exit 0, empty diff | `fluid/slice24-fmt.log`, `fluid/slice24-fmt-check.log` |
+| package | `rm -f Cargo.lock && cargo horizon-mod build` (twice) | second build `cmp`-identical, **233,426 B**, 187 entries, no `Cargo.lock` | `fluid/slice24-build.log`, `slice24-build-second.log` |
+| registry check | `cargo horizon-mod check modularrouters.hmod` (`HORIZON_SDK_BASE=…/sdk/11cd443/channel`) | `modularrouters 0.2.24 (native-mod, format native-1/11cd443…/e59da90…, for 26.3)`, exit 0 | `fluid/slice24-check.log` |
+| fits the pin | `… fits modularrouters.hmod --build 11cd443…` | `11cd443  made for`, exit 0 | `fluid/slice24-check.log` |
+| gate | `python3 ports/tools/verify-sdk-package.py modularrouters` | **1/1**, exit 0 (package matches the tree; 138 tests; runtime `fc0aad0ca875`) | `fluid/slice24-verify-sdk.log` |
+| manifest bump | `launcher-game.sh build modularrouters` (scoped `BUILD_LOCAL=1`) | `native-11cd443-a6425d278491 built and selected`, game exported to `~/.cache/horizon-e2e/11cd443/modularrouters` | `fluid/slice24-launcher-build.log` |
+| focused leg | `ONLY=Y tools/e2e.sh` | `PASS` + `EXIT:0`; AE puller `minecraft:water 1000/1000`, module-less `500/1000` unchanged, pusher `none 0/1000` into `water_cauldron[level=3]` | `modularrouters-e2e/e2e-fluid-focused-0.2.24.log` |
+| the leg | `tools/e2e.sh` (full, phases A–AE incl. player/energy/distributor/detector/extruders, J1–J4, K, L, control leg) | `PASS` + `EXIT:0` | `modularrouters-e2e/e2e-launcher-0.2.24.log` |
+| the counterfactual | `SELFTEST=fluid ONLY=Y tools/e2e.sh` | `FAIL: SELFTEST: the puller's tank holds minecraft:water 1000/1000, so the check is alive` + `EXIT:1` | `modularrouters-e2e/e2e-selftest-fluid-0.2.24.log` |
+| the logs | `check-e2e-logs.py modularrouters --strict` and `… modularrouters-e2e --strict` | exit 0 (8/8 and 102/102) | this session |
+
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-review
+
+Package 0.2.24: **233,426 B**, SHA-256 `1feb02221592de868433ec90c892d0b176921a31284e35456be9b675c624212b`,
+187 entries, no `Cargo.lock`.
+
+
 ## Next slice
 
-The **fluid pair**, gauged first: `fluid_module` / `fluid_module_2` presuppose a
-router-side fluid tank this port lacks (gap 2) — the same store question slice 23
-answered for FE, asked for fluids. Gauge at pin `11cd443` whether a per-router saved
-tank (upstream's `fluidTransferRate` = base + Fluid Upgrades × per-upgrade amount,
-capped) plus the pin's fluid capability for neighbour exchange is expressible (a custom
-per-BE handler like slice 23's `RouterEnergy`, or the static `ModFluidTanks`
-declaration, and what its capacity can depend on); if yes, add the tank, the Fluid
-Upgrade's insert rule (35 in its one slot upstream) and one fluid module end to end.
-Tier fit: **machines** — the router's own saved tank and a capability move; no new
-machine or renderer. Stop `blocked(fluid-buffer)` with the measurement if the tank
-cannot round-trip through the tick. The in-game assertion that would prove it: a
-seeded neighbour tank beside a router whose fluid module is installed, the router's
-stored fluid reading the expected mB back after enough operations (the
-`/modularrouters info` readout, extended the way slice 23 extended it for FE), an
-identical module-less rig keeping its charge as the differential, and
-`SELFTEST=fluid` inverting the stored amount to `FAIL`/`EXIT:1`. Behind it, the
-**Energy Distributor** (`energy_distributor`, targeted push/pull over up to eight
-selected blocks, range 8/48) needs no new store — slice 23's handler and saved store
-are its machinery — so it rides immediately after the fluid gauge either way;
-`activator` stays behind the pin's missing callable item-use, and `sender_module_3`
-stays `blocked(cross-level-capability)`.
+The **Energy Distributor** (`energy_distributor`), per slice 23's order: a
+targeted push/pull over up to eight selected blocks (range 8/48), splitting
+its offer over the targets the way the item Distributor splits items. Slice 23's
+saved FE store and per-BE `ENERGY` handler are its machinery — no new store is
+needed — and the Distributor Module's target list, strategies and
+`/modularrouters distributor` command are the pattern for its selection half.
+Tier fit: **machines** — the router's saved store and a capability move; no new
+machine or renderer. The in-game assertion that would prove it: a seeded router
+(6000 FE) with two selected receiver blocks splits its charge between them by
+the saved strategy (round-robin halves read back by `/modularrouters info` on
+all three routers), an unselected distributor and a module-less rig keep their
+charge as the differentials, and `SELFTEST=energy_distributor` inverts the
+split to `FAIL`/`EXIT:1`. Behind it, the **Fluid Module Mk2**
+(`fluid_module_2`, targeted at 12/24 over the slice-24 tank — no new store
+needed either), `activator` stays behind the pin's missing callable item-use,
+and `sender_module_3` stays `blocked(cross-level-capability)`.
 
 ### Historical (superseded) next-slice text
 

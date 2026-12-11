@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "B": "modularrouters:blank_upgrade",
+    "G": "minecraft:glass",
+    "U": "minecraft:bucket"
+  },
+  "pattern": [
+    " U ",
+    "GBG"
+  ],
+  "result": {
+    "count": 3,
+    "id": "modularrouters:fluid_upgrade"
+  }
+}

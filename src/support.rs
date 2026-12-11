@@ -21,27 +21,27 @@ use std::sync::{Mutex, OnceLock};
 use mod_api::{
     BlockEntityPart, BlockEntityTickEvent, BlockEntityTicksEvent, BlockKey, BlockPart,
     BlockSignalEvent, BlockState, BlockUpdateFlags, Capability, Command, CommandArgumentValue,
-    Compound, Direction, ENERGY, EnergyHandler, Flow, GameMode, Hand, Host, HostBlockStates,
-    HostSide, HostTransaction, ITEMS, Identifier, IsSignalSourceEvent, ItemKey, ItemResource,
-    ItemStack, LevelHost, LevelRef, ModContainer, NeighbourUpdate, PlayerRef, Registrar,
-    ResourceHandler, RightClickBlockEvent, RunModCommandEvent, ServerHost, StateForPlacementEvent,
-    Tag, Text, Transaction,
+    Compound, Direction, ENERGY, EnergyHandler, FLUIDS, Flow, FluidResource, FluidStack, GameMode,
+    Hand, Host, HostBlockStates, HostSide, HostTransaction, ITEMS, Identifier, IsSignalSourceEvent,
+    ItemKey, ItemResource, ItemStack, LevelHost, LevelRef, ModContainer, NeighbourUpdate,
+    PlayerRef, Registrar, ResourceHandler, RightClickBlockEvent, RunModCommandEvent, ServerHost,
+    StateForPlacementEvent, Tag, Text, Transaction,
 };
 
 use crate::runtime::{
     AUGMENT_SLOTS, Augment, AugmentKind, Augments, BUFFER_SLOTS, Break, DEFAULT_PICKAXE,
     DISTRIBUTOR_MAX_TARGETS, Detector, DistributionStrategy, Distributor, Dropped,
     EXTRUDER1_BASE_RANGE, EXTRUDER2_BASE_RANGE, EXTRUDER2_TEMPLATE_SLOTS, Emission, EnergyStore,
-    FACE_COUNT, FACE_NAMES, Face, Facing, Filter, Flinger, MAX_FILTER_ITEMS, MODULE_SLOTS,
-    MatchType, Module, ModuleKind, PlayerSection, PlayerSettings, Pos, Relative, Slot, Stack,
-    Target, TemplateSlot, UPGRADE_SLOTS, Upgrade, UpgradeKind, Upgrades, VacuumOp, break_allowed,
-    break_decision, buffer_after_pull, buffer_after_send, detector_emissions, distributor_choice,
-    drop_point, emission_signal, energy_capacity, extruder_break_offset, extruder_place_offset,
-    extruder_should_extend, extruder2_template, face_of_normal, facing_for_placement,
-    facing_of_state, fling_velocity, in_range, is_operation_tick, items_per_operation, parse_pos,
-    phase_of, pick_drop, pick_place, pick_pull, pick_send, pick_void, plan_player_insert,
-    scan_positions, send_quota, side_towards, step, tick_rate, tool_tier, uuid_from_text,
-    uuid_text, vacuum_box, vacuum_centre,
+    FACE_COUNT, FACE_NAMES, Face, Facing, Filter, Flinger, FluidSettings, FluidStore,
+    MAX_FILTER_ITEMS, MODULE_SLOTS, MatchType, Module, ModuleKind, PlayerSection, PlayerSettings,
+    Pos, Relative, Slot, Stack, Target, TemplateSlot, UPGRADE_SLOTS, Upgrade, UpgradeKind,
+    Upgrades, VacuumOp, break_allowed, break_decision, buffer_after_pull, buffer_after_send,
+    detector_emissions, distributor_choice, drop_point, emission_signal, energy_capacity,
+    extruder_break_offset, extruder_place_offset, extruder_should_extend, extruder2_template,
+    face_of_normal, facing_for_placement, facing_of_state, fling_velocity, in_range,
+    is_operation_tick, items_per_operation, parse_pos, phase_of, pick_drop, pick_place, pick_pull,
+    pick_send, pick_void, plan_player_insert, scan_positions, send_quota, side_towards, step,
+    tick_rate, tool_tier, uuid_from_text, uuid_text, vacuum_box, vacuum_centre,
 };
 
 /// The router block (and its item).
@@ -65,6 +65,13 @@ const KEY_UPGRADES: &str = "Upgrades";
 /// `/data merge block … {energy: …}` can seed a rig the way upstream's save does.
 const KEY_ENERGY: &str = "energy";
 const KEY_ENERGY_EXCESS: &str = "energy_excess";
+/// The router's fluid tank in its saved compound, beside the FE store: the
+/// fluid id and its millibuckets. Upstream the fluid lives in the buffer
+/// container item and this port saves it instead (slice 24's gauge); the two
+/// top-level fields keep it seedable by `/data merge block` the way the FE
+/// store is.
+const KEY_FLUID: &str = "fluid";
+const KEY_FLUID_AMOUNT: &str = "fluid_amount";
 /// `CompiledExtruderModule1.NBT_EXTRUDER_DIST`, held in the router's
 /// `getExtensionData()`: how far the Mk1 arm is currently extended **per absolute
 /// facing** (upstream's key is `"ExtruderDist" + facing`). A block entity's saved
@@ -107,6 +114,12 @@ const MODULE_PLAYER: &str = "Player";
 const PLAYER_OWNER: &str = "owner";
 const PLAYER_DIRECTION: &str = "direction";
 const PLAYER_SECTION: &str = "section";
+/// A fluid module's settings inside its `Modules` entry: upstream keeps
+/// `FluidModuleSettings` in the module item's `FLUID_SETTINGS` component;
+/// this port keeps them beside `dir` and `filter` as `{direction, max}`.
+const MODULE_FLUID: &str = "Fluid";
+const FLUID_DIRECTION: &str = "direction";
+const FLUID_MAX: &str = "max";
 /// The item tag upstream refuses to move into or out of a player inventory
 /// (`CompiledPlayerModule.isItemBlacklisted`); the jar ships it empty.
 const PLAYER_BLACKLIST_TAG: &str = "modularrouters:player_module_blacklist";
@@ -386,6 +399,131 @@ impl EnergyHandler for RouterEnergy {
     }
 }
 
+/// The router's tank as the block's `FLUIDS` capability on every side
+/// (upstream registers the buffer item's fluid handler the same way): the
+/// saved tank, read and written through the block entity's transactional
+/// merge, answering nothing while the router itself ticks (its tick works
+/// from its checked view instead), as the energy handler does.
+struct RouterFluids {
+    level: LevelRef,
+    pos: Pos,
+}
+
+impl RouterFluids {
+    fn view(&self, host: &dyn Host) -> Option<FluidStore> {
+        let entity = host.block_entity(self.level, self.pos)?;
+        let data = entity.data(host)?;
+        Some(read_fluid_store(&data))
+    }
+
+    fn write(&self, host: &mut dyn ServerHost, tank: &FluidStore) -> bool {
+        let Some(entity) = host.block_entity(self.level, self.pos) else {
+            return false;
+        };
+        let mut patch = Compound::new();
+        write_fluid_store(&mut patch, tank);
+        entity.merge_data(host, patch).unwrap_or(false)
+    }
+}
+
+impl ResourceHandler<FluidResource> for RouterFluids {
+    fn size(&self, host: &mut dyn ServerHost) -> usize {
+        usize::from(self.view(&*host).is_some())
+    }
+
+    fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<FluidResource> {
+        if index != 0 {
+            return None;
+        }
+        let tank = self.view(&*host)?;
+        if tank.is_empty() {
+            return None;
+        }
+        let key = host.fluid_key(tank.fluid())?;
+        Some(FluidResource::of(&FluidStack::new(key, 1)))
+    }
+
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
+        if index != 0 {
+            return 0;
+        }
+        self.view(&*host).map_or(0, |tank| tank.amount())
+    }
+
+    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: &FluidResource) -> u32 {
+        if index != 0 {
+            return 0;
+        }
+        let Some(tank) = self.view(&*host) else {
+            return 0;
+        };
+        match fluid_id_of(&*host, resource) {
+            Some(id) if tank.is_empty() || id == tank.fluid() => tank.capacity(),
+            _ => 0,
+        }
+    }
+
+    fn insert(
+        &self,
+        host: &mut dyn ServerHost,
+        _tx: &Transaction,
+        index: usize,
+        resource: &FluidResource,
+        amount: u32,
+    ) -> u32 {
+        if index != 0 {
+            return 0;
+        }
+        let Some(id) = fluid_id_of(&*host, resource) else {
+            return 0;
+        };
+        let Some(mut tank) = self.view(&*host) else {
+            return 0;
+        };
+        let moved = tank.insert(&id, amount);
+        if moved == 0 || !self.write(host, &tank) {
+            return 0;
+        }
+        moved
+    }
+
+    fn extract(
+        &self,
+        host: &mut dyn ServerHost,
+        _tx: &Transaction,
+        index: usize,
+        resource: &FluidResource,
+        amount: u32,
+    ) -> u32 {
+        if index != 0 {
+            return 0;
+        }
+        let Some(id) = fluid_id_of(&*host, resource) else {
+            return 0;
+        };
+        let Some(mut tank) = self.view(&*host) else {
+            return 0;
+        };
+        if tank.fluid() != id {
+            return 0;
+        }
+        let moved = tank.extract(amount);
+        if moved == 0 || !self.write(host, &tank) {
+            return 0;
+        }
+        moved
+    }
+}
+
+/// The id a fluid resource names, resolved or as saved.
+fn fluid_id_of(host: &dyn Host, resource: &FluidResource) -> Option<String> {
+    match resource.fluid() {
+        mod_api::FluidIdentity::Resolved(key) => Some(key.id(host)),
+        mod_api::FluidIdentity::Unresolved(fluid) => Some(fluid.id(host)),
+        _ => None,
+    }
+}
+
 /// Declare what the game answers for the router block: its block entity type,
 /// the one-slot container every side reaches, and the Part that gives it a
 /// facing, a tick and the per-tick module run.
@@ -415,6 +553,17 @@ pub(crate) fn declare(r: &mut dyn Registrar) {
             level: at.level,
             pos: at.pos,
         }) as Box<dyn EnergyHandler>)
+    });
+    // The router's tank as the block's fluid capability on every side, as
+    // upstream registers the buffer item's fluid handler for the router
+    // block: a neighbour pipe or module fills and drains the same saved
+    // tank the Fluid Module pulls into.
+    r.block_capability_before_game(&FLUIDS, &router, |_host, at, _state, entity| {
+        entity?;
+        Some(Box::new(RouterFluids {
+            level: at.level,
+            pos: at.pos,
+        }) as Box<dyn ResourceHandler<FluidResource>>)
     });
     // The template frame an Extruder Mk2 puts out: its block entity holds the
     // camouflage state, and nothing ticks it (upstream's frame BE has no
@@ -724,6 +873,35 @@ fn write_player(entry: &mut Compound, settings: PlayerSettings, owner: Option<u1
     entry.insert(MODULE_PLAYER.into(), Tag::Compound(player));
 }
 
+/// A fluid module's saved settings (`FluidModuleSettings`): the direction
+/// and cap inside its `Fluid` compound. An entry with no compound reads as
+/// the default (to_router, no cap).
+fn read_fluid_settings(entry: &Compound) -> FluidSettings {
+    let Some(Tag::Compound(settings)) = entry.get(&MODULE_FLUID.into()) else {
+        return FluidSettings::DEFAULT;
+    };
+    match string(settings, FLUID_DIRECTION)
+        .and_then(|direction| FluidSettings::from_name(&direction))
+    {
+        Some(parsed) => FluidSettings::new(parsed.to_router, count(settings, FLUID_MAX)),
+        None => FluidSettings::DEFAULT,
+    }
+}
+
+/// Write a fluid module's settings into its saved entry.
+fn write_fluid_settings(entry: &mut Compound, settings: FluidSettings) {
+    let mut fluid = Compound::new();
+    fluid.insert(
+        FLUID_DIRECTION.into(),
+        Tag::String(settings.direction_name().into()),
+    );
+    fluid.insert(
+        FLUID_MAX.into(),
+        Tag::Int(i32::try_from(settings.max_transfer_setting).unwrap_or(i32::MAX)),
+    );
+    entry.insert(MODULE_FLUID.into(), Tag::Compound(fluid));
+}
+
 /// The target a module item carries between the player's hand and an install
 /// (`ModDataComponents.MODULE_TARGET_LIST`), read from its component patch.
 fn item_target(stack: &ItemStack) -> Option<Target> {
@@ -826,7 +1004,8 @@ fn read_modules(nbt: &Compound) -> Vec<Module> {
                 .with_detector(read_detector(entry))
                 .with_template(read_template(entry))
                 .with_targets(read_targets(entry))
-                .with_distributor(read_distributor(entry));
+                .with_distributor(read_distributor(entry))
+                .with_fluid_settings(read_fluid_settings(entry));
             module.set_dist_next(
                 usize::try_from(count(entry, MODULE_DIST_NEXT)).unwrap_or(usize::MAX),
             );
@@ -904,6 +1083,9 @@ fn write_modules(nbt: &mut Compound, modules: &[Module]) {
             }
             if matches!(module.kind, ModuleKind::Player) {
                 write_player(&mut entry, module.player_settings(), module.player_owner());
+            }
+            if matches!(module.kind, ModuleKind::Fluid) {
+                write_fluid_settings(&mut entry, module.fluid_settings());
             }
             if !module.augments().is_empty() {
                 write_augments(&mut entry, module.augments());
@@ -1025,6 +1207,25 @@ fn write_energy_store(nbt: &mut Compound, store: &EnergyStore) {
     nbt.insert(
         KEY_ENERGY_EXCESS.into(),
         Tag::Int(i32::try_from(store.excess).unwrap_or(i32::MAX)),
+    );
+}
+
+/// The router's fluid tank as its save carries it (the fluid id string and
+/// its millibuckets, beside the FE store). A missing or negative field is
+/// empty; a save past the capacity clamps on the read.
+fn read_fluid_store(nbt: &Compound) -> FluidStore {
+    let fluid = string(nbt, KEY_FLUID).unwrap_or_default();
+    FluidStore::new(&fluid, count(nbt, KEY_FLUID_AMOUNT)).normalized()
+}
+
+/// Write the fluid tank back, both fields always present so the capability
+/// handler and the tick read the same save (an empty tank names no fluid).
+fn write_fluid_store(nbt: &mut Compound, tank: &FluidStore) {
+    let tank = tank.clone().normalized();
+    nbt.insert(KEY_FLUID.into(), Tag::String(tank.fluid().into()));
+    nbt.insert(
+        KEY_FLUID_AMOUNT.into(),
+        Tag::Int(i32::try_from(tank.amount()).unwrap_or(i32::MAX)),
     );
 }
 
@@ -2493,6 +2694,88 @@ fn energy_output_operation(
     true
 }
 
+/// One Fluid Module operation (`CompiledFluidModule.execute` against a
+/// neighbour fluid handler): pull into the tank (`to_router`, the default)
+/// or push the tank out (`from_router`), at most the module cap against the
+/// router's rate allowance for this operation. The filter tests the fluid
+/// id (upstream's `FluidMatcher` tests the contained fluid; this port's
+/// filter lists ids, so a whitelist naming the fluid id is its stand-in).
+/// Nothing moves without a neighbour handler: the world-fluid pickup and
+/// pour at a handler-less target are a stated gap.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the operation's eight facts travel together from the tick, as the readout's do"
+)]
+fn fluid_operation(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    face: usize,
+    module: &Module,
+    tank: &mut FluidStore,
+    fluid_upgrades: u32,
+    rate: u32,
+) -> bool {
+    let settings = module.fluid_settings();
+    let offer = tank.transfer_offer(fluid_upgrades, rate, settings.max_transfer_setting);
+    if offer == 0 {
+        return false;
+    }
+    let Some(handler) = level.capability(
+        host,
+        &FLUIDS,
+        step(pos, face),
+        Some(Direction::ALL[face].opposite()),
+    ) else {
+        return false;
+    };
+    if settings.to_router {
+        for index in 0..handler.size(host) {
+            let Some(resource) = handler.resource(host, index) else {
+                continue;
+            };
+            let Some(id) = fluid_id_of(&*host, &resource) else {
+                continue;
+            };
+            if !module.filter.accepts(&id) {
+                continue;
+            }
+            let want = offer.min(tank.room(&id)).min(handler.amount(host, index));
+            if want == 0 {
+                continue;
+            }
+            let extracted = host
+                .transaction(|host, tx| {
+                    Ok::<u32, ()>(handler.extract(host, tx, index, &resource, want))
+                })
+                .unwrap_or(0);
+            if extracted == 0 {
+                continue;
+            }
+            return tank.insert(&id, extracted) > 0;
+        }
+        false
+    } else {
+        if tank.is_empty() || !module.filter.accepts(tank.fluid()) {
+            return false;
+        }
+        let id = tank.fluid().to_string();
+        let Some(key) = host.fluid_key(&id) else {
+            return false;
+        };
+        let resource = FluidResource::of(&FluidStack::new(key, 1));
+        let want = offer.min(tank.amount());
+        let inserted = host
+            .transaction(|host, tx| Ok::<u32, ()>(handler.insert_any(host, tx, &resource, want)))
+            .unwrap_or(0);
+        if inserted == 0 {
+            return false;
+        }
+        tank.extract(inserted);
+        true
+    }
+}
+
 /// One server tick of one router: on the router's own operation tick, run every
 /// installed module in slot order.
 fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
@@ -2517,6 +2800,9 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
     // its Energy Upgrades give it and written back below: every energy module
     // in the cycle spends from the same numbers, in slot order.
     let mut energy = read_energy_store(&event.entity.nbt).normalized(upgrades.energy());
+    // The fluid tank for this cycle, kept normalized and written back below
+    // with the FE store: every fluid module in the cycle works the same tank.
+    let mut fluid_tank = read_fluid_store(&event.entity.nbt);
     let mut extension = read_extension(&event.entity.nbt);
     let extruder_power = extruder_power(&*host, level, pos, &extension);
     let facing = facing_at(&*host, level, pos);
@@ -2682,6 +2968,20 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
                         &mut energy,
                         upgrades.energy(),
                     ),
+                    // A fluid module moves fluid between the adjacent block
+                    // its direction names and the router's tank
+                    // (`CompiledFluidModule`); with no direction it has no
+                    // target, like every directional module.
+                    ModuleKind::Fluid => fluid_operation(
+                        host,
+                        level,
+                        pos,
+                        face,
+                        module,
+                        &mut fluid_tank,
+                        upgrades.fluid(),
+                        u32::try_from(rate).unwrap_or(u32::MAX),
+                    ),
                     // A breaker acts on the block its direction names, with its
                     // saved pickaxe; a `dir=none` module has no target and skips.
                     ModuleKind::Breaker => {
@@ -2731,6 +3031,8 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
     // neighbour's fill since the last operation tick is re-read next cycle,
     // and a full tick where nothing moved still stows any excess.
     write_energy_store(&mut event.entity.nbt, &energy);
+    // The tank rides back with the rest of the save, as the FE store does.
+    write_fluid_store(&mut event.entity.nbt, &fluid_tank);
     // The distributors' round-robin cursors ride in their saved entries.
     for (slot, next) in dist_updates {
         set_dist_next_in_save(&mut event.entity.nbt, slot, next);
@@ -3526,6 +3828,12 @@ fn module_line(
         }
         _ => String::new(),
     };
+    // A fluid module's direction field is the module screen's; the readout
+    // names it the way the player module's is named.
+    let fluid = match module.kind {
+        ModuleKind::Fluid => format!(" fluid={}", module.fluid_settings().direction_name()),
+        _ => String::new(),
+    };
     // `CompiledModule.getItemsPerTick`: a module holding Stack Augments moves a
     // count of its own, so say how many — beside the slots that decided it. A
     // module without one moves the router's count, which the summary line names.
@@ -3555,13 +3863,31 @@ fn module_line(
         format!(" augments {}", list.join(","))
     };
     format!(
-        "module {index} at {},{},{}: {} dir={} target={target}{at}{range}{fling}{breaker}{detect}{template}{distributor}{player}{items}{regulate}{augments} filter {mode} {list}",
+        "module {index} at {},{},{}: {} dir={} target={target}{at}{range}{fling}{breaker}{detect}{template}{distributor}{player}{fluid}{items}{regulate}{augments} filter {mode} {list}",
         pos[0],
         pos[1],
         pos[2],
         module.kind.item(),
         module.direction.name()
     )
+}
+
+/// The summary line with its fluid segment appended: the tank's fluid and
+/// millibuckets over its capacity, as the FE segment names the buffer.
+fn summary_with_fluid(mut lines: Vec<String>, tank: &FluidStore) -> Vec<String> {
+    if let Some(first) = lines.first_mut() {
+        let held = if tank.is_empty() {
+            "none".to_string()
+        } else {
+            tank.fluid().to_string()
+        };
+        first.push_str(&format!(
+            ", fluid {held} {}/{} mB",
+            tank.amount(),
+            tank.capacity()
+        ));
+    }
+    lines
 }
 
 /// The router's state at `pos`, read from the world.
@@ -3595,16 +3921,19 @@ fn readout(host: &mut dyn ServerHost, level: LevelRef, pos: Pos) -> Vec<String> 
         .block_entity(level, pos)
         .and_then(|entity| entity.item_slot(&*host, BUFFER_SLOT as u32).ok().flatten())
         .map(|stack| saved_stack(&*host, &stack));
-    describe(
-        pos,
-        facing,
-        active,
-        &modules,
-        buffer.as_ref(),
-        upgrades.speed(),
-        upgrades.stack(),
-        store.amount(upgrades.energy()),
-        energy_capacity(upgrades.energy()),
+    summary_with_fluid(
+        describe(
+            pos,
+            facing,
+            active,
+            &modules,
+            buffer.as_ref(),
+            upgrades.speed(),
+            upgrades.stack(),
+            store.amount(upgrades.energy()),
+            energy_capacity(upgrades.energy()),
+        ),
+        &read_fluid_store(&data),
     )
 }
 
@@ -3624,7 +3953,7 @@ pub(crate) fn declare_commands(commands: &mut Vec<Command>) {
 /// player-chosen coordinates — and `install`/`upgrade`/`augment` add to it with no
 /// item cost — so they are gamemaster tools (level 2), as `/data` is; `info` is a
 /// readout.
-pub(crate) fn usages() -> [(&'static str, u8); 17] {
+pub(crate) fn usages() -> [(&'static str, u8); 18] {
     [
         ("modularrouters info <pos:block_pos>", 0),
         (
@@ -3686,6 +4015,10 @@ pub(crate) fn usages() -> [(&'static str, u8); 17] {
         ),
         (
             "modularrouters player <pos:block_pos> <slot:integer> <direction:word> <section:word>",
+            2,
+        ),
+        (
+            "modularrouters fluid <pos:block_pos> <slot:integer> <direction:word>",
             2,
         ),
     ]
@@ -3897,6 +4230,16 @@ pub(crate) fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEv
                 return Flow::Cancel;
             };
             let line = set_distributor(host, level, pos, slot, strategy, direction);
+            say(host, &line);
+        }
+        ["fluid"] => {
+            let (Some(slot), Some(direction)) =
+                (integer(invocation, "slot"), word(invocation, "direction"))
+            else {
+                say(host, USAGE);
+                return Flow::Cancel;
+            };
+            let line = set_fluid(host, level, pos, slot, direction);
             say(host, &line);
         }
         ["player"] => {
@@ -4217,6 +4560,44 @@ fn set_distributor(
     }
 }
 
+/// `/modularrouters fluid <pos> <slot> <to_router|from_router>`: the module
+/// screen's direction field for a Fluid Module, keeping any saved cap.
+fn set_fluid(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    slot: i32,
+    direction: &str,
+) -> String {
+    let Ok(slot) = usize::try_from(slot) else {
+        return "Usage: /modularrouters fluid <x> <y> <z> <slot> <to_router|from_router>"
+            .to_string();
+    };
+    let Some(parsed) = FluidSettings::from_name(direction) else {
+        return "Unknown fluid direction: to_router or from_router".to_string();
+    };
+    let mut refused = false;
+    let applied = edit_module(host, level, pos, slot, |module| {
+        if !matches!(module.kind, ModuleKind::Fluid) {
+            refused = true;
+            return false;
+        }
+        let mut settings = module.fluid_settings();
+        settings.to_router = parsed.to_router;
+        module.set_fluid_settings(settings);
+        true
+    });
+    if applied {
+        format!(
+            "Modular Router: slot {slot} fluid {}",
+            parsed.direction_name()
+        )
+    } else if refused {
+        format!("Modular Router: the module in slot {slot} is not a fluid module")
+    } else {
+        "Modular Router: no module in that slot".to_string()
+    }
+}
 /// `/modularrouters player <pos> <slot> <to_router|from_router> <section>`:
 /// the module screen's direction and section fields for a Player Module.
 /// The owner stays the one bound at install (upstream binds it by
@@ -4269,7 +4650,7 @@ fn set_upgrade(
     kind: &str,
 ) -> String {
     let Some(kind) = UpgradeKind::from_name(kind) else {
-        return "Unknown upgrade: speed or stack".to_string();
+        return "Unknown upgrade: speed, stack, energy or fluid".to_string();
     };
     match mode {
         "add" => add_upgrade(host, level, pos, &kind),
@@ -4741,7 +5122,7 @@ mod tests {
     #[test]
     fn the_readout_is_open_and_every_mutation_is_operator_gated() {
         let usages = usages();
-        assert_eq!(usages.len(), 17);
+        assert_eq!(usages.len(), 18);
         for (usage, level) in usages {
             let expected = if usage.contains(" info ") { 0 } else { 2 };
             assert_eq!(level, expected, "{usage}");
@@ -6234,5 +6615,81 @@ mod tests {
             "module 0 at 401,100,0: modularrouters:energy_output_module dir=front \
              target=east filter blacklist none"
         );
+    }
+
+    #[test]
+    fn a_fluid_tank_round_trips_through_the_saved_compound() {
+        // The tank rides beside `energy`/`Modules` as a fluid id string and
+        // an amount int: what the tick writes back is what the readout and
+        // the FLUIDS handler read. A missing or negative field is empty.
+        use crate::runtime::FluidStore;
+        let mut nbt = Compound::new();
+        write_fluid_store(&mut nbt, &FluidStore::new("minecraft:water", 750));
+        assert_eq!(
+            read_fluid_store(&nbt),
+            FluidStore::new("minecraft:water", 750)
+        );
+        assert_eq!(read_fluid_store(&Compound::new()), FluidStore::default());
+        let mut negative = Compound::new();
+        negative.insert(KEY_FLUID.into(), Tag::String("minecraft:water".into()));
+        negative.insert(KEY_FLUID_AMOUNT.into(), Tag::Int(-5));
+        assert_eq!(read_fluid_store(&negative), FluidStore::default());
+        // A save naming more than the tank holds clamps on the read.
+        let mut overfull = Compound::new();
+        overfull.insert(KEY_FLUID.into(), Tag::String("minecraft:water".into()));
+        overfull.insert(KEY_FLUID_AMOUNT.into(), Tag::Int(5_000));
+        assert_eq!(
+            read_fluid_store(&overfull),
+            FluidStore::new("minecraft:water", 1000)
+        );
+    }
+
+    #[test]
+    fn a_fluid_modules_direction_survives_the_save() {
+        // `FluidModuleSettings.direction` rides in the module entry beside
+        // dir/filter, as the player module's settings do; an entry with no
+        // settings reads as the default (to_router).
+        use crate::runtime::{FluidSettings, FluidStore};
+        let module = Module::new(ModuleKind::Fluid, Relative::Front, Filter::any())
+            .with_fluid_settings(FluidSettings::new(false, 0));
+        let mut nbt = Compound::new();
+        write_modules(&mut nbt, std::slice::from_ref(&module));
+        let read = read_modules(&nbt);
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].kind, ModuleKind::Fluid);
+        assert_eq!(read[0].fluid_settings(), FluidSettings::new(false, 0));
+
+        let mut entry = Compound::new();
+        entry.insert(MODULE_ITEM.into(), Tag::String(ModuleKind::FLUID.into()));
+        let mut nbt = Compound::new();
+        nbt.insert(KEY_MODULES.into(), Tag::List(vec![Tag::Compound(entry)]));
+        let read = read_modules(&nbt);
+        assert_eq!(read[0].fluid_settings(), FluidSettings::DEFAULT);
+
+        // The summary segment and the module line name the tank and the
+        // module's direction the way the readout's other segments do.
+        let lines = describe(
+            [421, 100, 0],
+            Facing::West,
+            false,
+            &[module],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
+        let lines = summary_with_fluid(lines, &FluidStore::new("minecraft:water", 1000));
+        assert!(
+            lines[0].ends_with("fluid minecraft:water 1000/1000 mB"),
+            "{}",
+            lines[0]
+        );
+        assert_eq!(
+            lines[1],
+            "module 0 at 421,100,0: modularrouters:fluid_module dir=front target=west fluid=from_router filter blacklist none"
+        );
+        let lines = summary_with_fluid(lines, &FluidStore::default());
+        assert!(lines[0].ends_with("fluid none 0/1000 mB"), "{}", lines[0]);
     }
 }

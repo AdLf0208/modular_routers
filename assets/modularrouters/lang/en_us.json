@@ -27,5 +27,7 @@
   "item.modularrouters.stack_upgrade": "Stack Upgrade",
   "item.modularrouters.vacuum_module": "Vacuum Module",
   "item.modularrouters.void_module": "Void Module",
-  "itemGroup.modularrouters.modularrouters": "Modular Routers"
+  "itemGroup.modularrouters.modularrouters": "Modular Routers",
+  "item.modularrouters.fluid_module": "Fluid Module Mk1",
+  "item.modularrouters.fluid_upgrade": "Fluid Transfer Upgrade"
 }

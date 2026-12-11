@@ -27,6 +27,8 @@
     "modularrouters:detector_module",
     "modularrouters:distributor_module",
     "modularrouters:energy_output_module",
-    "modularrouters:energy_upgrade"
+    "modularrouters:energy_upgrade",
+    "modularrouters:fluid_module",
+    "modularrouters:fluid_upgrade"
   ]
 }

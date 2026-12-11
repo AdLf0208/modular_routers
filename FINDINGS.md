@@ -234,3 +234,25 @@ port's carried tag lists the two it runs, as its `modules` and `upgrades` tags l
 The patchouli entry also promises energy drawn from an energy item in the item buffer; the
 compiled output class reads only the router buffer, and the item exchange is the BE's
 separate `EnergyDirection` buffer⇄item machinery — not carried (slice 23 deviation).
+
+## 7. Fluids (re-read 2026-12-11 for slice 24)
+
+| file | fact | used for |
+|---|---|---|
+| `item/upgrade/FluidUpgrade.java:21-24` | `getInstalledStackLimit()` = **35** — the stack limit in its one upgrade slot, **not** a capacity; `UpgradeHandler.isItemValid` refuses the same upgrade in a second slot | `FLUID_PER_SLOT` + the one-slot rule in `Upgrades::add` (with Energy) |
+| `config/CommonConfig.java:172-180` | `fluidBaseTransferRate` **50** mB/tick, `mBperFluidUpgrade` **10**, `fluidMaxTransferRate` **400** | `fluid_transfer_rate(n) = min(400, 50 + 10n)` — the upgrade raises the **rate only** |
+| patchouli `modules/fluid.json`, `upgrades/fluid.json` | "Routers can't handle fluids directly (**they don't have an internal tank**)… if there is a (single) fluid container item in the buffer"; the Fluid Upgrade raises the rate "from the base rate of 50mB/tick by 10mB/tick, up to a maximum of 400mB/tick. Therefore the maximum number … is 35" | the saved tank in this port stands in for that buffer item (deviation below); capacity is **not** per-upgrade |
+| `block/tile/ModularRouterBlockEntity.java:605-606,665-696,966-968`; `container/handler/BufferHandler.java` | `fluidTransferRate = min(max, base + 10·n)`; allowance accumulates `ticks·rate` capped at `baseTickRate·rate` in/out separately; `getFluidHandler()` = the buffer item's `FluidHandler.ITEM` | `FluidStore::transfer_offer` (module cap vs rate × operation interval); the tank is capped at one bucket (1000 mB), the buffer bucket's volume |
+| `ModularRouters.java:65-67` | `Capabilities.FluidHandler.BLOCK` registered to that same buffer-item handler, every side | the router's `FLUIDS` handler (`RouterFluids`, per-BE over the saved tank) |
+| `logic/compiled/CompiledFluidModule.java` | settings `(maxTransfer 0, TO_ROUTER, forceEmpty false, regulateAbsolute false)`; `doTransfer` = min(module max (0⇒bucket), allowance), filter-gated, deducts only what moved; regulation gates on source/dest amount; no handler at target ⇒ world-fluid pickup/pour of one bucket | `FluidSettings` (direction + cap; TO default) and `fluid_operation`; world pickup/pour and regulation-by-percent are **not shipped** (gaps) |
+| `item/module/FluidModule1.java` / `FluidModule2.java` | Mk1 plain directional; Mk2 extends it with `IRangedModule` (**12/24**) + targeted selection; both energy costs default **0** | Mk1 shipped (`ModuleKind::Fluid`); Mk2 stated, not shipped this slice |
+| jar recipes `fluid_module` / `fluid_upgrade` | shaped `" C "/"GMG"` (cauldron, `c:glass_blocks`, blank module) and `" U "/"GBG"` ×3 (bucket, glass, blank upgrade) | carried with `minecraft:glass` for the tag, as everywhere in this port |
+
+Deviation, stated: upstream has no internal tank — the fluid lives in the
+buffer container item (a bucket by default). At the pin that item's
+`ITEM_FLUIDS` handler is unreachable from the router's own tick (the entity
+is out of the world during it), so this port saves the tank in the router's
+compound instead, capped at one bucket (1000 mB, upstream's default module
+cap and the only tank the pin answers for a buffer item). Larger modded
+container items, the world-fluid pickup/pour path, percentage regulation and
+the Mk2 stay gaps behind that surface.

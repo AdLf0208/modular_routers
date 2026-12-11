@@ -361,6 +361,10 @@ pub enum ModuleKind {
     /// `modularrouters:energy_output_module`: pushes FE from the router's
     /// energy buffer into the adjacent block its direction names.
     EnergyOutput,
+    /// `modularrouters:fluid_module`: moves fluid between the adjacent block
+    /// its direction names and the router's tank, in the direction its saved
+    /// settings say (pull by default).
+    Fluid,
     /// A module this port does not implement, carried by its id.
     Registered(String),
 }
@@ -382,6 +386,7 @@ impl ModuleKind {
     pub const DISTRIBUTOR: &'static str = "modularrouters:distributor_module";
     pub const PLAYER: &'static str = "modularrouters:player_module";
     pub const ENERGY_OUTPUT: &'static str = "modularrouters:energy_output_module";
+    pub const FLUID: &'static str = "modularrouters:fluid_module";
 
     /// The kind an item id names: one of the modules this port runs, or a
     /// registered kind that keeps the id unchanged.
@@ -404,6 +409,7 @@ impl ModuleKind {
             Self::DISTRIBUTOR => ModuleKind::Distributor,
             Self::PLAYER => ModuleKind::Player,
             Self::ENERGY_OUTPUT => ModuleKind::EnergyOutput,
+            Self::FLUID => ModuleKind::Fluid,
             other => ModuleKind::Registered(other.to_string()),
         }
     }
@@ -429,6 +435,7 @@ impl ModuleKind {
                 | ModuleKind::Distributor
                 | ModuleKind::Player
                 | ModuleKind::EnergyOutput
+                | ModuleKind::Fluid
         )
     }
 
@@ -474,6 +481,7 @@ impl ModuleKind {
             ModuleKind::Distributor => Self::DISTRIBUTOR,
             ModuleKind::Player => Self::PLAYER,
             ModuleKind::EnergyOutput => Self::ENERGY_OUTPUT,
+            ModuleKind::Fluid => Self::FLUID,
             ModuleKind::Registered(item) => item,
         }
     }
@@ -498,6 +506,7 @@ impl ModuleKind {
             | ModuleKind::Detector
             | ModuleKind::Player
             | ModuleKind::EnergyOutput
+            | ModuleKind::Fluid
             | ModuleKind::Registered(_) => None,
         }
     }
@@ -521,6 +530,7 @@ impl ModuleKind {
             | ModuleKind::Detector
             | ModuleKind::Player
             | ModuleKind::EnergyOutput
+            | ModuleKind::Fluid
             | ModuleKind::Registered(_) => None,
         }
     }
@@ -916,6 +926,76 @@ impl Default for PlayerSettings {
     }
 }
 
+/// `CompiledFluidModule.FluidModuleSettings`: the transfer direction and the
+/// per-operation cap. Upstream keeps one in the module item's
+/// `FLUID_SETTINGS` component; this port keeps it in the module's saved
+/// entry, beside the player module's settings. `forceEmpty` and
+/// `regulateAbsolute` (the world-pour and regulation switches) are not
+/// carried: the world-fluid path is a stated gap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FluidSettings {
+    /// `TransferDirection.TO_ROUTER`: pull from the neighbour into the tank
+    /// instead of pushing the tank out to it.
+    pub to_router: bool,
+    /// `maxTransfer`: what one operation attempts, where 0 is one bucket
+    /// (`CompiledFluidModule.getMaxTransfer`), still capped by the router's
+    /// rate allowance.
+    pub max_transfer_setting: u32,
+}
+
+impl FluidSettings {
+    /// `FluidModuleSettings.DEFAULT`: pull, no module cap beyond a bucket.
+    pub const DEFAULT: Self = Self {
+        to_router: true,
+        max_transfer_setting: 0,
+    };
+
+    /// A setting naming its two fields.
+    pub const fn new(to_router: bool, max_transfer_setting: u32) -> Self {
+        Self {
+            to_router,
+            max_transfer_setting,
+        }
+    }
+
+    /// The direction word (`TransferDirection`'s serialized name).
+    #[must_use]
+    pub const fn direction_name(self) -> &'static str {
+        if self.to_router {
+            "to_router"
+        } else {
+            "from_router"
+        }
+    }
+
+    /// The direction a command word names, as a fresh setting with no module
+    /// cap, or `None` when the word names nothing.
+    #[must_use]
+    pub fn from_name(direction: &str) -> Option<Self> {
+        match direction {
+            "to_router" => Some(Self::new(true, 0)),
+            "from_router" => Some(Self::new(false, 0)),
+            _ => None,
+        }
+    }
+
+    /// `getMaxTransfer`: the saved cap, or one bucket when it is zero.
+    #[must_use]
+    pub fn max_transfer(self) -> u32 {
+        if self.max_transfer_setting == 0 {
+            BUCKET_VOLUME_MB
+        } else {
+            self.max_transfer_setting
+        }
+    }
+}
+
+impl Default for FluidSettings {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// A UUID as text, hyphenated the way vanilla writes it
 /// (`00000000-0000-0000-0000-000000000000`): the form the module save carries
 /// the player owner's identity in.
@@ -1067,6 +1147,9 @@ pub struct Module {
     /// saved owner's UUID, resolved to a live player each operation. `None`
     /// — a module nobody bound — runs nowhere, as upstream's null profile.
     player_owner: Option<u128>,
+    /// `FluidModuleSettings`: a Fluid Module's direction and cap, carried by
+    /// every module and read only by that kind.
+    fluid_settings: FluidSettings,
 }
 
 impl Module {
@@ -1087,6 +1170,7 @@ impl Module {
             dist_next: 0,
             player_settings: PlayerSettings::DEFAULT,
             player_owner: None,
+            fluid_settings: FluidSettings::DEFAULT,
         }
     }
 
@@ -1290,6 +1374,25 @@ impl Module {
         self.player_owner = owner;
     }
 
+    /// A Fluid Module's saved settings (`FluidModuleSettings`); the default
+    /// (to_router, no cap) on every other kind, where they are inert.
+    #[must_use]
+    pub fn fluid_settings(&self) -> FluidSettings {
+        self.fluid_settings
+    }
+
+    /// The same module saving `settings` as its fluid settings.
+    #[must_use]
+    pub fn with_fluid_settings(mut self, settings: FluidSettings) -> Self {
+        self.fluid_settings = settings;
+        self
+    }
+
+    /// Set the saved fluid settings (the module screen's direction field).
+    pub fn set_fluid_settings(&mut self, settings: FluidSettings) {
+        self.fluid_settings = settings;
+    }
+
     /// The same module with `augments` in its slots, each count cut to the limit
     /// this module gives that augment (a saved list can name more of one than it
     /// takes). An augment this port does not run is left as the save wrote it: its
@@ -1388,6 +1491,7 @@ impl Module {
             | ModuleKind::Detector
             | ModuleKind::Player
             | ModuleKind::EnergyOutput
+            | ModuleKind::Fluid
             | ModuleKind::Registered(_) => None,
         }
     }
@@ -1641,6 +1745,152 @@ impl EnergyStore {
     }
 }
 
+/// One bucket, in millibuckets (`FluidType.BUCKET_VOLUME`): what a buffer
+/// container item holds whole upstream, and what a fluid module attempts by
+/// default.
+pub const BUCKET_VOLUME_MB: u32 = 1000;
+/// The saved tank's capacity: one bucket. Upstream has no internal tank —
+/// the capacity is the buffer container item's, and a bucket is the one the
+/// pin answers for an item — so this port's saved tank holds a bucket's
+/// worth and no Fluid Upgrade changes that (they raise the rate).
+pub const FLUID_TANK_CAPACITY: u32 = BUCKET_VOLUME_MB;
+/// `CommonConfig.router.fluidBaseTransferRate` (default 50 mB/tick).
+pub const FLUID_BASE_RATE_MB: u32 = 50;
+/// `CommonConfig.router.mBperFluidUpgrade` (default 10 mB/tick).
+pub const MB_PER_FLUID_UPGRADE: u32 = 10;
+/// `CommonConfig.router.fluidMaxTransferRate` (default 400 mB/tick).
+pub const FLUID_MAX_RATE_MB: u32 = 400;
+/// …for a Fluid Upgrade: thirty-five fit in its one slot
+/// (`FluidUpgrade.getInstalledStackLimit`), and no second slot holds it.
+pub const FLUID_PER_SLOT: u32 = 35;
+
+/// The fluid transfer rate `upgrades` Fluid Upgrades give, in mB per tick
+/// (`compileUpgrades`: `min(400, 50 + 10 * n)`).
+#[must_use]
+pub fn fluid_transfer_rate(upgrades: u32) -> u32 {
+    (FLUID_BASE_RATE_MB + MB_PER_FLUID_UPGRADE.saturating_mul(upgrades)).min(FLUID_MAX_RATE_MB)
+}
+
+/// A router's fluid tank: one fluid and how much of it, in millibuckets.
+/// Upstream this is the fluid in the item in the buffer slot; this port
+/// saves it beside the FE store instead (see [`FLUID_TANK_CAPACITY`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FluidStore {
+    fluid: String,
+    amount_mb: u32,
+}
+
+impl FluidStore {
+    /// A tank as a save carries it, before any clamping.
+    #[must_use]
+    pub fn new(fluid: &str, amount_mb: u32) -> Self {
+        FluidStore {
+            fluid: fluid.to_string(),
+            amount_mb,
+        }
+    }
+
+    /// The tank as saved values present it: an amount with no fluid is
+    /// nothing, and an amount past the capacity clamps to the tank.
+    #[must_use]
+    pub fn normalized(self) -> Self {
+        if self.fluid.is_empty() || self.amount_mb == 0 {
+            FluidStore::default()
+        } else {
+            FluidStore {
+                fluid: self.fluid,
+                amount_mb: self.amount_mb.min(FLUID_TANK_CAPACITY),
+            }
+        }
+    }
+
+    /// The fluid held, or empty when the tank holds nothing.
+    #[must_use]
+    pub fn fluid(&self) -> &str {
+        &self.fluid
+    }
+
+    /// Millibuckets held.
+    #[must_use]
+    pub fn amount(&self) -> u32 {
+        self.amount_mb
+    }
+
+    /// The tank's capacity: one bucket, whatever the Fluid Upgrades.
+    #[must_use]
+    pub const fn capacity(&self) -> u32 {
+        FLUID_TANK_CAPACITY
+    }
+
+    /// Whether nothing is held.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.fluid.is_empty() || self.amount_mb == 0
+    }
+
+    /// Room for `fluid`: the whole tank when empty, what is left when it
+    /// already holds that fluid, and nothing for a second fluid.
+    #[must_use]
+    pub fn room(&self, fluid: &str) -> u32 {
+        if self.is_empty() {
+            FLUID_TANK_CAPACITY
+        } else if self.fluid == fluid {
+            FLUID_TANK_CAPACITY - self.amount_mb.min(FLUID_TANK_CAPACITY)
+        } else {
+            0
+        }
+    }
+
+    /// Put up to `offer` of `fluid` in: at most the room. Returns how much
+    /// went in.
+    pub fn insert(&mut self, fluid: &str, offer: u32) -> u32 {
+        *self = self.normalized_clone();
+        let moved = offer.min(self.room(fluid));
+        if moved == 0 {
+            return 0;
+        }
+        self.fluid = fluid.to_string();
+        self.amount_mb += moved;
+        moved
+    }
+
+    /// Take up to `offer` out: at most what is held. Returns how much came
+    /// out; an emptied tank names no fluid.
+    pub fn extract(&mut self, offer: u32) -> u32 {
+        *self = self.normalized_clone();
+        let moved = offer.min(self.amount_mb);
+        self.amount_mb -= moved;
+        if self.amount_mb == 0 {
+            self.fluid.clear();
+        }
+        moved
+    }
+
+    fn normalized_clone(&self) -> Self {
+        FluidStore {
+            fluid: self.fluid.clone(),
+            amount_mb: self.amount_mb,
+        }
+        .normalized()
+    }
+
+    /// What one fluid operation attempts (`CompiledFluidModule.doTransfer`):
+    /// the module's cap (0 = a bucket) against the router's allowance for
+    /// this operation — the transfer rate times the ticks since the last
+    /// one (`allocateFluidTransfer`, capped upstream at twenty ticks' worth;
+    /// this port's operations are `tick_rate` apart, so that is the elapsed
+    /// count). `tick_rate` is the router's current operation interval.
+    #[must_use]
+    pub fn transfer_offer(&self, fluid_upgrades: u32, tick_rate: u32, module_cap: u32) -> u32 {
+        let cap = if module_cap == 0 {
+            BUCKET_VOLUME_MB
+        } else {
+            module_cap
+        };
+        cap.min(fluid_transfer_rate(fluid_upgrades).saturating_mul(tick_rate))
+    }
+}
+
 /// An upgrade installed in one of the router's five slots: one of the two this
 /// port runs, or any other id a save or another mod carries.
 ///
@@ -1656,6 +1906,9 @@ pub enum UpgradeKind {
     /// `modularrouters:energy_upgrade`: 50,000 FE of capacity and 1,000 FE per
     /// router tick of transfer, sixty-four in its one slot.
     Energy,
+    /// `modularrouters:fluid_upgrade`: +10 mB/tick of fluid transfer rate
+    /// (to 400), thirty-five in its one slot.
+    Fluid,
     /// An upgrade this port does not run, carried by its id.
     Registered(String),
 }
@@ -1664,6 +1917,7 @@ impl UpgradeKind {
     pub const SPEED: &'static str = "modularrouters:speed_upgrade";
     pub const STACK: &'static str = "modularrouters:stack_upgrade";
     pub const ENERGY: &'static str = "modularrouters:energy_upgrade";
+    pub const FLUID: &'static str = "modularrouters:fluid_upgrade";
 
     /// The kind an item id names: one of the two upgrades this port runs, or a
     /// registered kind that keeps the id unchanged.
@@ -1673,6 +1927,7 @@ impl UpgradeKind {
             Self::SPEED => UpgradeKind::Speed,
             Self::STACK => UpgradeKind::Stack,
             Self::ENERGY => UpgradeKind::Energy,
+            Self::FLUID => UpgradeKind::Fluid,
             other => UpgradeKind::Registered(other.to_string()),
         }
     }
@@ -1684,6 +1939,7 @@ impl UpgradeKind {
             "speed" => Some(UpgradeKind::Speed),
             "stack" => Some(UpgradeKind::Stack),
             "energy" => Some(UpgradeKind::Energy),
+            "fluid" => Some(UpgradeKind::Fluid),
             _ => None,
         }
     }
@@ -1693,7 +1949,7 @@ impl UpgradeKind {
     pub fn is_known(&self) -> bool {
         matches!(
             self,
-            UpgradeKind::Speed | UpgradeKind::Stack | UpgradeKind::Energy
+            UpgradeKind::Speed | UpgradeKind::Stack | UpgradeKind::Energy | UpgradeKind::Fluid
         )
     }
 
@@ -1704,6 +1960,7 @@ impl UpgradeKind {
             UpgradeKind::Speed => Self::SPEED,
             UpgradeKind::Stack => Self::STACK,
             UpgradeKind::Energy => Self::ENERGY,
+            UpgradeKind::Fluid => Self::FLUID,
             UpgradeKind::Registered(item) => item,
         }
     }
@@ -1715,6 +1972,7 @@ impl UpgradeKind {
             UpgradeKind::Speed => SPEED_PER_SLOT,
             UpgradeKind::Stack => STACK_PER_SLOT,
             UpgradeKind::Energy => ENERGY_PER_SLOT,
+            UpgradeKind::Fluid => FLUID_PER_SLOT,
             UpgradeKind::Registered(_) => OTHER_PER_SLOT,
         }
     }
@@ -1801,10 +2059,17 @@ impl Upgrades {
         self.count(&UpgradeKind::Energy)
     }
 
+    /// The Fluid Upgrades installed (`getUpgradeCount(FLUID_UPGRADE)`): what
+    /// sizes the router's fluid transfer rate ([`fluid_transfer_rate`]).
+    #[must_use]
+    pub fn fluid(&self) -> u32 {
+        self.count(&UpgradeKind::Fluid)
+    }
+
     /// Add one `kind`: the first slot of that kind with room, else a free slot.
     /// False when five slots are all held by kinds at their limits.
     ///
-    /// An Energy Upgrade is held to upstream's stricter rule
+    /// An Energy or Fluid Upgrade is held to upstream's stricter rule
     /// (`UpgradeHandler.isItemValid` refuses the same upgrade in a second slot):
     /// it tops up its one slot and never opens another, so sixty-four in one
     /// slot is the most a router can be given through this path. (Speed and
@@ -1820,7 +2085,7 @@ impl Upgrades {
             slot.count += 1;
             return true;
         }
-        if kind == UpgradeKind::Energy
+        if (kind == UpgradeKind::Energy || kind == UpgradeKind::Fluid)
             && self
                 .slots
                 .iter()
@@ -5778,5 +6043,147 @@ mod tests {
         assert_eq!(kind.max_range(), None);
         assert_eq!(kind.stack_augment_limit(), Some(6));
         assert_eq!(kind.regulator_limit(), Some(1));
+    }
+
+    #[test]
+    fn a_fluid_upgrade_raises_the_rate_ten_per_upgrade_to_the_400_cap() {
+        // `CommonConfig.router.{fluidBaseTransferRate, mBperFluidUpgrade,
+        // fluidMaxTransferRate}` defaults (50 / 10 / 400) and
+        // `compileUpgrades`: rate = min(400, 50 + 10 * n). The upgrade raises
+        // the rate only — never a capacity.
+        assert_eq!(fluid_transfer_rate(0), 50);
+        assert_eq!(fluid_transfer_rate(1), 60);
+        assert_eq!(fluid_transfer_rate(35), 400);
+        assert_eq!(fluid_transfer_rate(100), 400, "the cap holds past 35");
+    }
+
+    #[test]
+    fn the_fluid_tank_holds_one_fluid_to_its_bucket_capacity() {
+        // The saved tank stands in for the buffer container item upstream
+        // (a bucket: 1000 mB whole): one fluid at a time, capped there.
+        let mut tank = FluidStore::new("", 0);
+        assert!(tank.is_empty());
+        assert_eq!(tank.capacity(), 1000);
+        assert_eq!(tank.insert("minecraft:water", 400), 400);
+        assert_eq!(tank.fluid(), "minecraft:water");
+        assert_eq!(tank.amount(), 400);
+        assert_eq!(tank.insert("minecraft:water", 900), 600, "the room caps it");
+        assert_eq!(
+            tank.insert("minecraft:water", 1),
+            0,
+            "a full tank takes nothing"
+        );
+        assert_eq!(
+            tank.insert("minecraft:lava", 10),
+            0,
+            "a second fluid never mixes in"
+        );
+        assert_eq!(tank.room("minecraft:water"), 0);
+        assert_eq!(tank.room("minecraft:lava"), 0);
+
+        let mut lava = FluidStore::new("minecraft:lava", 250);
+        assert_eq!(lava.room("minecraft:water"), 0);
+        assert_eq!(lava.extract(100), 100);
+        assert_eq!(lava.amount(), 150);
+        assert_eq!(lava.extract(999), 150, "only what is held");
+        assert!(lava.is_empty(), "an emptied tank names no fluid");
+        assert_eq!(lava.extract(1), 0);
+    }
+
+    #[test]
+    fn a_fluid_store_read_from_a_save_is_clamped_to_the_tank() {
+        // A save naming more than the tank holds, or an amount with no fluid,
+        // reads as the tank presents it.
+        assert_eq!(
+            FluidStore::new("minecraft:water", 5_000)
+                .normalized()
+                .amount(),
+            1000
+        );
+        assert_eq!(FluidStore::new("", 500).normalized().amount(), 0);
+        assert_eq!(
+            FluidStore::new("minecraft:water", 0).normalized().fluid(),
+            ""
+        );
+    }
+
+    #[test]
+    fn a_fluid_operation_offers_the_module_cap_and_the_rate_allowance() {
+        // `CompiledFluidModule.doTransfer`: amount = min(module maxTransfer
+        // (0 = a bucket), the router's tick allowance = rate * elapsed ticks).
+        // At the 20-tick base rate the allowance is one bucket; Speed
+        // Upgrades (a 2-tick operation) move a fortieth of that per operation.
+        let tank = FluidStore::new("minecraft:water", 1000);
+        assert_eq!(tank.transfer_offer(0, 20, 0), 1000);
+        assert_eq!(tank.transfer_offer(0, 2, 0), 100);
+        assert_eq!(tank.transfer_offer(35, 2, 0), 800);
+        assert_eq!(tank.transfer_offer(35, 20, 0), 1000, "the module cap binds");
+        assert_eq!(
+            tank.transfer_offer(5, 20, 250),
+            250,
+            "a set module cap binds first"
+        );
+        assert_eq!(tank.transfer_offer(0, 20, 250), 250);
+    }
+
+    #[test]
+    fn a_fluid_upgrade_fits_thirty_five_in_one_slot_and_no_second_slot() {
+        // `FluidUpgrade.getInstalledStackLimit` = 35; `UpgradeHandler.isItemValid`
+        // refuses the same upgrade in a second slot.
+        assert_eq!(
+            UpgradeKind::of("modularrouters:fluid_upgrade"),
+            UpgradeKind::Fluid
+        );
+        assert!(UpgradeKind::Fluid.is_known());
+        assert_eq!(UpgradeKind::Fluid.item(), "modularrouters:fluid_upgrade");
+        assert_eq!(UpgradeKind::Fluid.per_slot(), FLUID_PER_SLOT);
+        assert_eq!(FLUID_PER_SLOT, 35);
+        assert_eq!(UpgradeKind::from_name("fluid"), Some(UpgradeKind::Fluid));
+
+        let mut upgrades = Upgrades::default();
+        for _ in 0..35 {
+            assert!(upgrades.add(UpgradeKind::Fluid), "thirty-five fit one slot");
+        }
+        assert_eq!(upgrades.fluid(), 35);
+        assert_eq!(upgrades.used(), 1, "all thirty-five share one slot");
+        assert!(
+            !upgrades.add(UpgradeKind::Fluid),
+            "a 36th is refused: no second slot for the same upgrade"
+        );
+        assert_eq!(fluid_transfer_rate(upgrades.fluid()), 400);
+    }
+
+    #[test]
+    fn a_fluid_module_is_a_known_directional_kind_with_default_settings() {
+        // `FluidModule1` is a plain directional `ModuleItem` (not targeted,
+        // not ranged); its settings default to TO_ROUTER with no module cap
+        // (`FluidModuleSettings.DEFAULT`, maxTransfer 0 = one bucket). Both
+        // fluid modules take no Stack Augment.
+        let kind = ModuleKind::of(ModuleKind::FLUID);
+        assert_eq!(kind, ModuleKind::Fluid);
+        assert_eq!(kind.item(), "modularrouters:fluid_module");
+        assert!(kind.is_known());
+        assert!(!kind.is_targeted());
+        assert_eq!(kind.base_range(), None);
+        assert_eq!(kind.max_range(), None);
+        assert_eq!(kind.stack_augment_limit(), None);
+
+        assert_eq!(FluidSettings::DEFAULT, FluidSettings::new(true, 0));
+        assert_eq!(FluidSettings::DEFAULT.direction_name(), "to_router");
+        assert_eq!(FluidSettings::DEFAULT.max_transfer(), 1000);
+        assert_eq!(
+            FluidSettings::from_name("from_router"),
+            Some(FluidSettings::new(false, 0))
+        );
+        assert_eq!(FluidSettings::from_name("sideways"), None);
+        assert_eq!(FluidSettings::new(false, 250).max_transfer(), 250);
+
+        let module = Module::new(kind, Relative::Front, Filter::any())
+            .with_fluid_settings(FluidSettings::new(false, 250));
+        assert_eq!(
+            module.fluid_settings(),
+            FluidSettings::new(false, 250),
+            "the settings ride beside dir/filter, read only by this kind"
+        );
     }
 }

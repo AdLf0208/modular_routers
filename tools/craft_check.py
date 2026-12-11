@@ -59,6 +59,8 @@ DISTRIBUTOR_MODULE = "modularrouters:distributor_module"
 PLAYER_MODULE = "modularrouters:player_module"
 ENERGY_OUTPUT_MODULE = "modularrouters:energy_output_module"
 ENERGY_UPGRADE = "modularrouters:energy_upgrade"
+FLUID_MODULE = "modularrouters:fluid_module"
+FLUID_UPGRADE = "modularrouters:fluid_upgrade"
 
 
 def main() -> int:
@@ -554,6 +556,39 @@ def main() -> int:
         ENERGY_UPGRADE, 1, "minecraft:redstone_block",
     )
 
+    # The Fluid Module Mk1: the jar's shaped recipe (" C "/"GMG") with the
+    # jar's c:glass_blocks tag standing as minecraft:glass (the port's
+    # recorded tag rule).
+    check(
+        "fluid module: cauldron, glass, blank module, shaped",
+        [
+            ("minecraft:cauldron", 1),
+            ("minecraft:glass", 2),
+            (BLANK, 1),
+        ],
+        [
+            ("minecraft:cauldron", every(GRID["tm"])),
+            ("minecraft:glass", every(GRID["ml"], GRID["mr"])),
+            (BLANK, every(GRID["mm"])),
+        ],
+        FLUID_MODULE, 1, "minecraft:cauldron",
+    )
+    # The Fluid Transfer Upgrade: the jar's shaped recipe (" U "/"GBG"), x3.
+    check(
+        "fluid upgrade: bucket, glass, blank upgrade, shaped",
+        [
+            ("minecraft:bucket", 1),
+            ("minecraft:glass", 2),
+            (BLANK_UPGRADE, 1),
+        ],
+        [
+            ("minecraft:bucket", every(GRID["tm"])),
+            ("minecraft:glass", every(GRID["ml"], GRID["mr"])),
+            (BLANK_UPGRADE, every(GRID["mm"])),
+        ],
+        FLUID_UPGRADE, 3, "minecraft:bucket",
+    )
+
     # --- controls: a wrong ingredient leaves the result empty ----------------
     empty_control(
         "router with sticks where the iron bars go",
@@ -778,6 +813,32 @@ def main() -> int:
         ],
     )
     empty_control(
+        "fluid module with a stick where the cauldron goes",
+        [
+            ("minecraft:stick", 1),
+            ("minecraft:glass", 2),
+            (BLANK, 1),
+        ],
+        [
+            ("minecraft:stick", every(GRID["tm"])),
+            ("minecraft:glass", every(GRID["ml"], GRID["mr"])),
+            (BLANK, every(GRID["mm"])),
+        ],
+    )
+    empty_control(
+        "fluid upgrade with a stick where the bucket goes",
+        [
+            ("minecraft:stick", 1),
+            ("minecraft:glass", 2),
+            (BLANK_UPGRADE, 1),
+        ],
+        [
+            ("minecraft:stick", every(GRID["tm"])),
+            ("minecraft:glass", every(GRID["ml"], GRID["mr"])),
+            (BLANK_UPGRADE, every(GRID["mm"])),
+        ],
+    )
+    empty_control(
         "vacuum module with a stick where the ender eye goes",
         [(BLANK, 1), ("minecraft:hopper", 1), ("minecraft:stick", 1)],
         [
@@ -791,8 +852,8 @@ def main() -> int:
         for line in failures:
             print(f"  FAIL {line}", file=sys.stderr)
         return 1
-    print("  thirty-one carried recipes craft their declared id and count, the grid empties,")
-    print("  each distinctive ingredient is consumed, and twenty-four wrong-ingredient controls craft nothing")
+    print("  thirty-three carried recipes craft their declared id and count, the grid empties,")
+    print("  each distinctive ingredient is consumed, and twenty-six wrong-ingredient controls craft nothing")
     return 0
 
 
