@@ -1,0 +1,14 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "B": "modularrouters:bulk_item_filter",
+    "E": "minecraft:spider_eye",
+    "P": "minecraft:paper"
+  },
+  "pattern": [
+    "EBE",
+    " P "
+  ],
+  "result": { "count": 1, "id": "modularrouters:inspection_filter" }
+}

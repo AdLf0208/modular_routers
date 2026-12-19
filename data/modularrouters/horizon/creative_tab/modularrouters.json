@@ -16,6 +16,13 @@
     "modularrouters:range_down_augment",
     "modularrouters:stack_augment",
     "modularrouters:regulator_augment",
+    "modularrouters:redstone_augment",
+    "modularrouters:mimic_augment",
+    "modularrouters:pickup_delay_augment",
+    "modularrouters:fast_pickup_augment",
+    "modularrouters:xp_vacuum_augment",
+    "modularrouters:pushing_augment",
+    "modularrouters:filter_round_robin_augment",
     "modularrouters:vacuum_module",
     "modularrouters:void_module",
     "modularrouters:dropper_module",
@@ -31,6 +38,13 @@
     "modularrouters:energy_upgrade",
     "modularrouters:fluid_module",
     "modularrouters:fluid_module_2",
-    "modularrouters:fluid_upgrade"
+    "modularrouters:fluid_upgrade",
+    "modularrouters:activator_module",
+    "modularrouters:creative_module",
+    "modularrouters:regex_filter",
+    "modularrouters:mod_filter",
+    "modularrouters:bulk_item_filter",
+    "modularrouters:tag_filter",
+    "modularrouters:inspection_filter"
   ]
 }

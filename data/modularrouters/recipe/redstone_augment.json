@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "M": "modularrouters:augment_core",
+    "R": "minecraft:redstone",
+    "T": "minecraft:redstone_torch"
+  },
+  "pattern": [
+    " T ",
+    "RMR",
+    " T "
+  ],
+  "result": {
+    "count": 1,
+    "id": "modularrouters:redstone_augment"
+  }
+}

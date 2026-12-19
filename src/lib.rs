@@ -28,8 +28,8 @@ pub mod runtime;
 mod support;
 
 use mod_api::{
-    self, ComponentTypesEvent, Flow, Hooks, HostSide, RegisterCommandsEvent, Registrar,
-    RegistrationContext, RightClickBlockEvent, RunModCommandEvent, ServerHost,
+    self, ComponentTypesEvent, Flow, Hooks, HostSide, PlayerBreakSpeedEvent, RegisterCommandsEvent,
+    Registrar, RegistrationContext, RightClickBlockEvent, RunModCommandEvent, ServerHost,
 };
 
 /// The mod keeps no state of its own: every router's modules, upgrades and
@@ -62,6 +62,13 @@ impl Hooks for Mod {
     /// takes it — upstream's GUI insert, which this port replaces with a click.
     fn right_click_block(&self, host: HostSide<'_>, event: &mut RightClickBlockEvent<'_>) -> Flow {
         support::right_click(host, event)
+    }
+
+    /// A player mining a template frame that mimics its camouflage: the break
+    /// speed becomes the camouflage's hardness would take, so the frame takes
+    /// as long as the block it pretends to be.
+    fn player_break_speed(&self, host: HostSide<'_>, event: &mut PlayerBreakSpeedEvent) -> Flow {
+        support::player_break_speed(host, event)
     }
 
     /// `/modularrouters info|install|remove|direction|filter|upgrade|augment|target`:

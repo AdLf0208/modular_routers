@@ -33,10 +33,18 @@ each, the **Stack Augment** sets how many items one operation of that module
 moves (`1 << n`, up to 64), overriding the router's Stack Upgrades rather than
 adding to them, and the **Regulator Augment** turns the module's saved regulation
 amount on: a pull stops while the source still holds that many of the item, and a
-send tops its target up to it.
+send tops its target up to it, and the **Pickup Delay Augment** makes a Dropper's
+or Flinger's throw wait ten ticks per augment (up to twenty augments) before it
+can be collected, and the **Fast Pickup Augment** lets a Vacuum Module take
+dropped items that still carry a pickup delay, and the **XP Vacuum Augment**
+switches a Vacuum Module from items to experience orbs: every seven points
+become a Bottle o' Enchanting in its buffer, the remainder kept beside the
+module, and the **Pushing Augment** makes an Extruder shove whatever stands in
+the cell it places into, along its arm: 0.55 blocks a tick plus 0.15 per
+augment (up to sixty-four).
 
 Ported from Modular Routers 13.2.7 (`desht/ModularRouters`, MIT) as a
-clean-room rewrite for Horizon 26.3, built against SDK nightly `0a875da`
+clean-room rewrite for Horizon 26.3, built against SDK nightly `7ec3f5b`
 (api 0.2). One `.hmod` carries **both** halves — the code in `src/` and the block,
 items, models, textures, recipes, loot, tags and lang in `assets/` and `data/` —
 so a single file installs everything.
@@ -136,7 +144,10 @@ items inside a box six blocks in every direction around the router into its
 buffer, one item per operation (more with a Stack Upgrade or Augment), and only
 items its buffer already holds — or any item while the buffer is empty — that its
 filter accepts; give it a direction and it sweeps in front of the router only, one
-block past its reach to twice that reach. A **Puller
+block past its reach to twice that reach. With an **XP Vacuum Augment** it takes
+experience orbs instead of items: each orb's points join a buffer of XP and every
+whole 7 points become a Bottle o' Enchanting in the buffer (the average a bottle
+gives), the leftover points waiting for the next orb. A **Puller
 Mk2** ignores the direction and works on the block you gave it: sneak-right-click
 an inventory with the module in hand to select it (the block is not opened; the
 reply says `target set`), then install the module — it reaches 12 blocks, in the
@@ -158,8 +169,8 @@ no more — and a vacuum stops filling its buffer at it. The buffer is the
 block's item container on every side, so hoppers
 and pipes can fill or empty it.
 
-The screen, the other 11 modules, the other 8 upgrades, the other 7 augments
-(Mimic, Pickup Delay, …) and smart filters are not ported yet — see
+The screen, the other 11 modules, the other 8 upgrades, the other 1 augment
+(Pushing) and smart filters are not ported yet — see
 `notes.md`.
 
 ### Modules from another mod
@@ -176,7 +187,7 @@ extruder Mk1 and the vacuum module) and is not in the tag is
 refused (`Unknown module '…'`).
 
 The tag is a data file (`data/modularrouters/tags/item/modules.json`). At SDK
-pin `0a875da` a content mod may only write its own namespace (plus `minecraft`
+pin `7ec3f5b` a content mod may only write its own namespace (plus `minecraft`
 and `c` tags), so another mod's module item joins the tag through a world data
 pack or by being part of the same game content — not through that mod's own
 `.hmod`.

@@ -32,16 +32,32 @@
 # moredragoneggs e2e config. Pin-built launcher fallback is NOT ported to
 # CircleCI (released 0.2.110 direct only, proven at 7ec3f5b; placement
 # assessed in the cost report s4 if a future pin refuses calls).
-# Artifacts: logs (text) always; e2e-shots (harness PNG screenshots, not
-# Mojang files) stored as a separate artifact for local read-open via
-# gh-slice mirror — never committed. Mojang jars/libraries/resources stay
-# in the ephemeral workspace only.
+# Artifacts: logs (text) always; e2e-shots and ports/_shared/evidence (harness
+# PNG screenshots, not Mojang files) stored separately for local read-open via
+# gh-slice mirror — never committed. Mojang jars/libraries/resources stay in
+# the ephemeral workspace only.
+# Hardened 2026-12-16 (var/migration/pipeline-template-hardening.md):
+#   - layout step defines E2E_DATA/E2E_CONFIG/E2E_HOME before writing .e2e-env
+#     (fixes `/bin/bash: line 20: E2E_HOME: unbound variable` under set -u);
+#   - heredocs use `<<'PYEOF'` (a `\<<` escaped redirect read a file named
+#     PYEOF -> "PYEOF: No such file or directory");
+#   - apt step captures the apt chain status separately from the PIL check;
+#   - long steps use set -eu and long silent phases keep the 60 s keepalive.
 version: 2.1
 
 parameters:
   run_e2e:
     type: boolean
     default: true
+  # Push-triggered pipelines use the defaults: dispatch_tests=false -> every
+  # workflow is skipped (0 jobs, 0 credits). Only an explicit API dispatch
+  # from gh-slice.sh passes dispatch_tests=true. This stops every branch push
+  # (prepare, harness edit) from auto-running a full e2e (measured
+  # 2026-12-16: 247 webhook full workflows / 30,795 credits in ~17 h vs 203
+  # API workflows, and 117 head SHAs ran both a webhook and an API full).
+  dispatch_tests:
+    type: boolean
+    default: false
 
 jobs:
   ladder:
@@ -146,38 +162,77 @@ jobs:
     steps:
       - checkout
       - run:
-          name: Apt deps (GH parity-hosted lavapipe set)
+          name: Apt deps (GH parity-hosted lavapipe set + PIL in active python3)
           command: |
             mkdir -p logs
             set +e
             {
               echo "python3: $(python3 --version 2>&1)"
-              sudo apt-get update -qq
-              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends pkg-config libasound2-dev libudev-dev mesa-vulkan-drivers libvulkan1 xvfb x11-utils libx11-6 libxcursor1 libxrandr2 libxi6 libxinerama1 libxkbcommon0 libxkbcommon-x11-0 libgl1 libegl1 libfontconfig1-dev libxkbcommon-dev libxcb1-dev libwayland-dev libvulkan-dev libxkbcommon-x11-dev python3-pil
-              echo "apt done"
-              ls /usr/share/vulkan/icd.d/ || true
+              sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends pkg-config libasound2-dev libudev-dev mesa-vulkan-drivers libvulkan1 xvfb x11-utils libx11-6 libxcursor1 libxrandr2 libxi6 libxinerama1 libxkbcommon0 libxkbcommon-x11-0 libgl1 libegl1 libfontconfig1-dev libxkbcommon-dev libxcb1-dev libwayland-dev libvulkan-dev libxkbcommon-x11-dev python3-pil
+              echo "apt-get EXIT:$?"
             } 2>&1 | tee logs/apt.log
             code=${PIPESTATUS[0]}
+            # The brace group's last command is echo, so assert the apt chain
+            # status explicitly (the old group ended with `ls ... || true`,
+            # which masked apt failures as EXIT:0).
+            grep -q '^apt-get EXIT:0$' logs/apt.log || code=1
+            # ubuntu-2404:current exposes pyenv Python 3.15 as python3
+            # (measured: Python 3.15.2), so apt python3-pil (system 3.12)
+            # is invisible to harnesses -> ModuleNotFoundError PIL (six
+            # jobs 2026-12-16). Install Pillow into the active python3.
+            if ! python3 -c 'import PIL' >/dev/null 2>&1; then
+              python3 -m pip install --break-system-packages --quiet pillow \
+                || sudo env "PATH=$PATH" "$(command -v python3)" -m pip install --break-system-packages --quiet pillow
+            fi
+            # Assert Pillow explicitly after it and fail the step if the
+            # active python3 still cannot import it.
+            if ! python3 -c 'import PIL; print("PIL ok", PIL.__version__)' >> logs/apt.log 2>&1; then
+              echo "PIL import failed for $(command -v python3)" >> logs/apt.log
+              code=1
+            fi
+            ls /usr/share/vulkan/icd.d/ >> logs/apt.log 2>&1 || true
             echo "EXIT:$code" | tee -a logs/apt.log
             exit $code
       - run:
           name: Pin facts + e2e root layout (env file for later steps)
           command: |
-            set -eu
+            set -euo pipefail
             mkdir -p logs
             # Outside the workspace (like GH $RUNNER_TEMP): native-build
             # scans $PWD and rejects .toml files under .e2e-root/.../tools/
             # fixtures as unexpected package paths (pipeline 4, quoted).
             E2E_ROOT="$HOME/.e2e-root"
-            mkdir -p "$E2E_ROOT/root/data" "$E2E_ROOT/root/config" "$E2E_ROOT/root/home" "$E2E_ROOT/scratch"
-            pin=$(grep -E '^horizon[[:space:]]*=' horizon-mod.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
+            # Define these in THIS shell before writing .e2e-env: set -u makes
+            # `echo "export HOME=$E2E_HOME"` abort when E2E_HOME is only a
+            # string intended for later steps (measured 2026-12-16:
+            # /bin/bash: line 20: E2E_HOME: unbound variable on every new
+            # Circle e2e job; the file was never written).
+            E2E_DATA="$E2E_ROOT/root/data"
+            E2E_CONFIG="$E2E_ROOT/root/config"
+            E2E_HOME="$E2E_ROOT/root/home"
+            mkdir -p "$E2E_DATA" "$E2E_CONFIG" "$E2E_HOME" "$E2E_ROOT/scratch" \
+              "$PWD/e2e-shots" "$PWD/ports/_shared/evidence"
+            # Keep a placeholder so the evidence store_artifacts path exists
+            # even on failures before the e2e step (harness frames land under
+            # e2e-shots/ through SHOT_DIR or ports/_shared/evidence/).
+            printf 'circle e2e evidence landing dir\n' > "$PWD/ports/_shared/evidence/circle-evidence.txt"
+            pin=$(awk -F'"' '/^horizon[[:space:]]*=/{print $2; exit}' horizon-mod.toml)
+            [ -n "$pin" ] || { echo "no horizon pin in horizon-mod.toml"; exit 1; }
             sums=$(curl -fsSL "https://dl.playhorizon.dev/sdk-$pin/SHA256SUMS" | sha256sum | cut -d' ' -f1)
             {
               echo "export MOD_ID=modularrouters"
               echo "export E2E_ROOT=$E2E_ROOT"
-              echo "export E2E_DATA=$E2E_ROOT/root/data"
-              echo "export E2E_CONFIG=$E2E_ROOT/root/config"
-              echo "export E2E_HOME=$E2E_ROOT/root/home"
+              echo "export E2E_DATA=$E2E_DATA"
+              echo "export E2E_CONFIG=$E2E_CONFIG"
+              echo "export E2E_HOME=$E2E_HOME"
+              # GH template exports these globally; Circle previously left
+              # them unset, breaking harnesses that check the hosted data
+              # home (universalgrid: "a hosted run exports XDG_DATA_HOME or
+              # E2E_DATA") and HOME-relative tools. Also export E2E_HOME for
+              # harnesses that read it directly.
+              echo "export HOME=$E2E_HOME"
+              echo "export XDG_DATA_HOME=$E2E_DATA"
+              echo "export XDG_CONFIG_HOME=$E2E_CONFIG"
               echo "export SDK_PIN=$pin"
               echo "export SDK_PIN7=${pin:0:7}"
               echo "export SDK_SUMS_SHA=$sums"
@@ -188,6 +243,7 @@ jobs:
               echo "export LAUNCHER=$PWD/.launcher-bin/horizon-launcher"
               echo "export HORIZON_SDK_BASE=https://dl.playhorizon.dev"
             } > .e2e-env
+            mkdir -p .hmod-tool
             echo "pin: $pin (short ${pin:0:7}) SHA256SUMS sha256: $sums"
             echo "$pin" > logs/sdk-pin-e2e.txt
       - restore_cache:
@@ -236,7 +292,7 @@ jobs:
           command: |
             set -eu
             set -a; . ./.e2e-env; set +a
-            python3 - \<<'PYEOF'
+            python3 - <<'PYEOF'
             import concurrent.futures, hashlib, json, os, urllib.request
             lock = json.load(open(os.environ['E2E_DATA'] + '/horizon-launcher/versions/' + os.environ['NIGHTLY_TAG'] + '/research-lock.json'))['minecraft']
             ver, msha = lock['version'], lock['manifest_sha1']
@@ -286,10 +342,15 @@ jobs:
             set -eu
             set -a; . ./.e2e-env; set +a
             lrun() { env XDG_DATA_HOME="$E2E_DATA" XDG_CONFIG_HOME="$E2E_CONFIG" HOME="$E2E_HOME" HORIZON_SDK_BASE="$HORIZON_SDK_BASE" "$LAUNCHER" "$@"; }
+            ( while sleep 60; do echo "[keepalive] $(date -u +%FT%TZ) launcher prepare still running"; done ) &
+            KA_PID=$!
+            trap 'kill "$KA_PID" 2>/dev/null || true' EXIT
             set +e
             timeout 1800 env XDG_DATA_HOME="$E2E_DATA" XDG_CONFIG_HOME="$E2E_CONFIG" HOME="$E2E_HOME" HORIZON_SDK_BASE="$HORIZON_SDK_BASE" "$LAUNCHER" prepare --version "$NIGHTLY_TAG" --minecraft "$PWD/.minecraft" --json > logs/prepare.log 2>&1
             code=$?
             set -e
+            kill "$KA_PID" 2>/dev/null || true
+            trap - EXIT
             tail -n 20 logs/prepare.log
             echo "EXIT:$code" | tee -a logs/prepare.log
             [ $code -eq 0 ] || exit $code
@@ -313,12 +374,18 @@ jobs:
       - run:
           name: native-build (released launcher 0.2.110 direct)
           command: |
+            set -eu
             set -a; . ./.e2e-env; set +a
             lrun() { env XDG_DATA_HOME="$E2E_DATA" XDG_CONFIG_HOME="$E2E_CONFIG" HOME="$E2E_HOME" HORIZON_SDK_BASE="$HORIZON_SDK_BASE" "$LAUNCHER" "$@"; }
+            ( while sleep 60; do echo "[keepalive] $(date -u +%FT%TZ) native-build still running"; done ) &
+            KA_PID=$!
+            trap 'kill "$KA_PID" 2>/dev/null || true' EXIT
             set +e
             timeout 2400 env XDG_DATA_HOME="$E2E_DATA" XDG_CONFIG_HOME="$E2E_CONFIG" HOME="$E2E_HOME" HORIZON_SDK_BASE="$HORIZON_SDK_BASE" "$LAUNCHER" native-build "$PWD" --instance e2e --trust-native-code --json > logs/native-build.log 2>&1
             code=$?
             tail -n 30 logs/native-build.log
+            kill "$KA_PID" 2>/dev/null || true
+            trap - EXIT
             echo "EXIT:$code" | tee -a logs/native-build.log
             exit $code
       - run:
@@ -329,7 +396,7 @@ jobs:
             V="$E2E_DATA/horizon-launcher/versions"
             built=$(ls -dt "$V"/native-"$SDK_PIN7"-* | head -n 1)
             [ -n "$built" ] && [ -d "$built" ] || { echo "no native-$SDK_PIN7-* version built"; ls "$V"; exit 1; }
-            python3 - "$built/native-mods.json" "$SDK_PIN" "$MOD_ID" \<<'PYEOF'
+            python3 - "$built/native-mods.json" "$SDK_PIN" "$MOD_ID" <<'PYEOF'
             import json, sys
             d = json.load(open(sys.argv[1]))
             assert d.get('horizon') == sys.argv[2], d.get('horizon')
@@ -344,13 +411,22 @@ jobs:
             exp "$V/$NIGHTLY_TAG" "$E2E_ROOT/exports/control"
             if ldd "$E2E_ROOT/exports/$MOD_ID/horizon-client" 2>/dev/null | grep -q 'not found'; then echo "exported game misses libraries:"; ldd "$E2E_ROOT/exports/$MOD_ID/horizon-client" | grep 'not found'; exit 1; fi
             echo "exported built $(basename "$built") + control $NIGHTLY_TAG; ldd clean"
+      - restore_cache:
+          name: Restore cargo-horizon-mod tool cache (pin-keyed)
+          keys:
+            - modularrouters-hmodtool-{{ checksum "horizon-mod.toml" }}-v1
+            - modularrouters-hmodtool-
       - run:
           name: Build delivered package if missing (BUILD_PACKAGE_IF_MISSING knob)
           command: |
+            set -eu
             set -a; . ./.e2e-env; set +a
             if [ "$BUILD_PACKAGE_IF_MISSING" != "true" ]; then echo "BUILD_PACKAGE_IF_MISSING=$BUILD_PACKAGE_IF_MISSING: skipped"; exit 0; fi
             if [ -f "$MOD_ID.hmod" ]; then echo "delivered package present: $MOD_ID.hmod"; exit 0; fi
             echo "no root $MOD_ID.hmod; building it in-workflow (harness precondition)"
+            ( while sleep 60; do echo "[keepalive] $(date -u +%FT%TZ) package build still running"; done ) &
+            KA_PID=$!
+            trap 'kill "$KA_PID" 2>/dev/null || true' EXIT
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.99.1 --profile minimal
             export PATH="$HOME/.cargo/bin:$PATH"
             pin=$(grep -E '^horizon[[:space:]]*=' horizon-mod.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
@@ -399,9 +475,15 @@ jobs:
             if [ ! -f "$MOD_ID.hmod" ] && [ -f "target/horizon-mod/$MOD_ID.hmod" ]; then cp "target/horizon-mod/$MOD_ID.hmod" "$MOD_ID.hmod"; fi
             test -f "$MOD_ID.hmod" || { echo "package build produced no $MOD_ID.hmod"; exit 1; }
             echo "delivered package built in-workflow: $MOD_ID.hmod ($(stat -c %s "$MOD_ID.hmod") bytes)"
+      - save_cache:
+          name: Save cargo-horizon-mod tool cache (pin-keyed)
+          key: modularrouters-hmodtool-{{ checksum "horizon-mod.toml" }}-v1
+          paths:
+            - .hmod-tool
       - run:
           name: Run tools/e2e.sh (default leg, Xvfb/lavapipe in-step)
           command: |
+            set -eu
             set -a; . ./.e2e-env; set +a
             sudo mkdir -p /home/adlf/Desktop/all_the_mods_10_rust_rewrite/ports
             sudo mkdir -p /tmp/opencode && sudo chown "$(id -u):$(id -g)" /tmp/opencode
@@ -415,10 +497,19 @@ jobs:
             export DISPLAY=:90 VK_DRIVER_FILES=$icd VK_ICD_FILENAMES=$icd
             echo "lavapipe ICD: $icd"
             mkdir -p "$E2E_ROOT/scratch" "$PWD/e2e-shots"
+            # Circle kills a step with no console output for 10 minutes; the
+            # harness output is redirected to logs/e2e-human.log, so print a
+            # keepalive line to the step console every 60 s (measured: 37
+            # jobs killed "Too long with no output" 2026-12-16).
+            ( while sleep 60; do echo "[keepalive] $(date -u +%FT%TZ) tools/e2e.sh still running"; done ) &
+            KA_PID=$!
+            trap 'kill "$KA_PID" 2>/dev/null || true' EXIT
             set +e
             env GAME="$E2E_ROOT/exports/$MOD_ID/horizon-client" CTL="$E2E_ROOT/exports/$MOD_ID/horizon-ctl" CONTROL_GAME="$E2E_ROOT/exports/control/horizon-client" RES="$RES_DIR" HORIZON_RES="$RES_DIR" E2E_TMP="$E2E_ROOT/scratch" SOCK="$E2E_ROOT/scratch/$MOD_ID-e2e.sock" GSOCK="$E2E_ROOT/scratch/$MOD_ID-e2e-guest.sock" SHOT_DIR="$PWD/e2e-shots" LOG="$PWD/logs/e2e-transcript.log" timeout 9000 bash tools/e2e.sh > logs/e2e-human.log 2>&1
             code=$?
             set -e
+            kill "$KA_PID" 2>/dev/null || true
+            trap - EXIT
             tail -n 40 logs/e2e-transcript.log 2>/dev/null || tail -n 40 logs/e2e-human.log
             echo "EXIT:$code"
             kill $XVFB_PID || true
@@ -426,6 +517,7 @@ jobs:
       - run:
           name: Inverted SELFTEST leg (must fail)
           command: |
+            set -eu
             set -a; . ./.e2e-env; set +a
             if [ "$RUN_SELFTEST" != "true" ]; then echo "RUN_SELFTEST=$RUN_SELFTEST: inverted leg skipped"; exit 0; fi
             sudo mkdir -p /home/adlf/Desktop/all_the_mods_10_rust_rewrite/ports
@@ -439,10 +531,15 @@ jobs:
             [ -n "$icd" ] || { echo "no lavapipe driver file"; kill $XVFB_PID || true; exit 1; }
             export DISPLAY=:90 VK_DRIVER_FILES=$icd VK_ICD_FILENAMES=$icd
             mkdir -p "$E2E_ROOT/scratch" "$PWD/e2e-shots"
+            ( while sleep 60; do echo "[keepalive] $(date -u +%FT%TZ) selftest still running"; done ) &
+            KA_PID=$!
+            trap 'kill "$KA_PID" 2>/dev/null || true' EXIT
             set +e
             env GAME="$E2E_ROOT/exports/$MOD_ID/horizon-client" CTL="$E2E_ROOT/exports/$MOD_ID/horizon-ctl" CONTROL_GAME="$E2E_ROOT/exports/control/horizon-client" RES="$RES_DIR" HORIZON_RES="$RES_DIR" E2E_TMP="$E2E_ROOT/scratch" SOCK="$E2E_ROOT/scratch/$MOD_ID-e2e.sock" GSOCK="$E2E_ROOT/scratch/$MOD_ID-e2e-guest.sock" SHOT_DIR="$PWD/e2e-shots" LOG="$PWD/logs/e2e-selftest-transcript.log" SELFTEST=1 timeout 2400 bash tools/e2e.sh > logs/e2e-selftest.log 2>&1
             code=$?
             set -e
+            kill "$KA_PID" 2>/dev/null || true
+            trap - EXIT
             tail -n 40 logs/e2e-selftest-transcript.log 2>/dev/null || tail -n 40 logs/e2e-selftest.log
             echo "EXIT:$code"
             kill $XVFB_PID || true
@@ -454,15 +551,26 @@ jobs:
       - store_artifacts:
           path: e2e-shots
           destination: shots
+      # Parity with the GH template's ports/_shared/evidence/**/*.png upload:
+      # harnesses that ignore SHOT_DIR and land frames under the campaign
+      # evidence path still export them (layout step creates the dir + marker).
+      - store_artifacts:
+          path: ports/_shared/evidence
+          destination: shots-evidence
 
 workflows:
   test-full-modularrouters:
-    when: <<pipeline.parameters.run_e2e>>
+    when:
+      and:
+        - << pipeline.parameters.dispatch_tests >>
+        - << pipeline.parameters.run_e2e >>
     jobs:
       - ladder
       - e2e
   test-ladder-only-modularrouters:
     when:
-      not: <<pipeline.parameters.run_e2e>>
+      and:
+        - << pipeline.parameters.dispatch_tests >>
+        - not: << pipeline.parameters.run_e2e >>
     jobs:
       - ladder

@@ -86,6 +86,12 @@ pub const FLUID2_BASE_RANGE: i32 = 12;
 /// `CommonConfig.module.fluid2MaxRange`: the longest reach its Range Augments
 /// can give it (`FluidModule2.getHardMaxRange`).
 pub const FLUID2_MAX_RANGE: i32 = 24;
+/// `ActivatorModule.getBaseRange`: the Activator Module's reach before Range
+/// Augments (`IRangedModule`).
+pub const ACTIVATOR_BASE_RANGE: i32 = 5;
+/// `ActivatorModule.getHardMaxRange`: the longest reach its Range Augments
+/// can give it.
+pub const ACTIVATOR_MAX_RANGE: i32 = 10;
 /// `FlingerModule.MIN_SPEED` / `MAX_SPEED`: the speed a flinger's item leaves
 /// with, in blocks per tick (`Vec3.scale(speed)` on the unit aim vector).
 pub const FLINGER_MIN_SPEED: f32 = 0.0;
@@ -122,6 +128,43 @@ pub const NO_STACK_AUGMENT: [&str; 7] = [
 ];
 /// `RegulatorAugment.getMaxAugments`: one Regulator Augment per module.
 pub const REGULATOR_LIMIT: u32 = 1;
+/// `FilterRoundRobinAugment.getMaxAugments`: one Filter Round Robin Augment per
+/// module.
+pub const FILTER_ROUND_ROBIN_LIMIT: u32 = 1;
+/// `FilterRoundRobinAugment.getMaxAugments` names the modules that take **none**
+/// of it: the Creative Module, whose operation walks the saved stacks itself.
+pub const NO_FILTER_ROUND_ROBIN: [&str; 1] = ["modularrouters:creative_module"];
+/// `RedstoneAugment.getMaxAugments`: one Redstone Augment per module — on every
+/// module, the Creative Module included (unlike the round-robin augment).
+pub const REDSTONE_LIMIT: u32 = 1;
+/// `MimicAugment.getMaxAugments`: one Mimic Augment, and only on the Extruder
+/// Mk2 (every other module takes none).
+pub const MIMIC_LIMIT: u32 = 1;
+/// `PickupDelayAugment.TICKS_PER_AUGMENT`: ten ticks of pickup delay per augment.
+pub const TICKS_PER_PICKUP_AUGMENT: u32 = 10;
+/// `PickupDelayAugment.getMaxAugments`: twenty on the Dropper Module - the
+/// Flinger's superclass - and none on every other module.
+pub const PICKUP_DELAY_LIMIT: u32 = 20;
+/// `FastPickupAugment.getMaxAugments`: one Fast Pickup Augment on the Vacuum
+/// Module and none on every other module.
+pub const FAST_PICKUP_LIMIT: u32 = 1;
+/// `XPVacuumAugment.getMaxAugments`: one XP Vacuum Augment on the Vacuum Module
+/// and none on every other module.
+pub const XP_VACUUM_LIMIT: u32 = 1;
+/// `XPCollection.XPCollectionType.BOTTLE_O_ENCHANTING`'s `xpRatio`: the average
+/// XP a Bottle o' Enchanting gives, so seven points make one bottle.
+pub const XP_PER_BOTTLE: u32 = 7;
+/// `PushingAugment.getMaxAugments`: sixty-four in one slot, and only on the two
+/// Extruder modules (every other module takes none).
+pub const PUSHING_LIMIT: u32 = 64;
+/// `CompiledExtruderModule1.BASE_PUSH_STRENGTH`: the shove an Extruder gives an
+/// entity when it has no Pushing Augment.
+pub const BASE_PUSH_STRENGTH: f64 = 0.55;
+/// `CompiledExtruderModule1.AUGMENT_BOOST`: what each Pushing Augment adds to it.
+pub const PUSH_PER_AUGMENT: f64 = 0.15;
+/// The solid XP form this port collects:
+/// `XPCollection.XPCollectionType.BOTTLE_O_ENCHANTING`'s icon.
+pub const EXPERIENCE_BOTTLE: &str = "minecraft:experience_bottle";
 /// `RegulatorAugment.getMaxAugments` names the modules that take **none** of it:
 /// the Detector and the Extruder Mk2. Every other module — including the ones this
 /// build only carries — takes one, because upstream's rule is a list of classes
@@ -157,6 +200,20 @@ pub const fn opposite_face(face: Face) -> Face {
 pub const fn step(pos: Pos, face: Face) -> Pos {
     let [dx, dy, dz] = face_normal(face);
     [pos[0] + dx, pos[1] + dy, pos[2] + dz]
+}
+
+/// The velocity an Extruder gives an entity standing in the cell of the block
+/// it just placed (`CompiledExtruderModule1.tryPushEntities`):
+/// `facing.normal * (BASE_PUSH_STRENGTH + pushingAugments * AUGMENT_BOOST)`.
+#[must_use]
+pub fn push_velocity(face: Face, pushing_augments: u32) -> [f64; 3] {
+    let strength = BASE_PUSH_STRENGTH + PUSH_PER_AUGMENT * f64::from(pushing_augments);
+    let [dx, dy, dz] = face_normal(face);
+    [
+        f64::from(dx) * strength,
+        f64::from(dy) * strength,
+        f64::from(dz) * strength,
+    ]
 }
 
 /// The face a normal vector names (`BlockHit::face`), or none for a vector that is
@@ -391,6 +448,13 @@ pub enum ModuleKind {
     /// (`FluidModule2 extends FluidModule1`, compiled by the same
     /// `CompiledFluidModule`), up to twelve blocks away.
     FluidMk2,
+    /// `modularrouters:activator_module`: uses the buffer stack as a player
+    /// would on the first solid block its direction names within five
+    /// blocks (or in the air when nothing solid is in reach).
+    Activator,
+    /// `modularrouters:creative_module`: mints the filter's saved stacks into
+    /// the buffer, round robin, `itemsPerTick` of each.
+    Creative,
     /// A module this port does not implement, carried by its id.
     Registered(String),
 }
@@ -415,6 +479,8 @@ impl ModuleKind {
     pub const ENERGY_DISTRIBUTOR: &'static str = "modularrouters:energy_distributor_module";
     pub const FLUID: &'static str = "modularrouters:fluid_module";
     pub const FLUID2: &'static str = "modularrouters:fluid_module_2";
+    pub const ACTIVATOR: &'static str = "modularrouters:activator_module";
+    pub const CREATIVE: &'static str = "modularrouters:creative_module";
 
     /// The kind an item id names: one of the modules this port runs, or a
     /// registered kind that keeps the id unchanged.
@@ -440,6 +506,8 @@ impl ModuleKind {
             Self::ENERGY_DISTRIBUTOR => ModuleKind::EnergyDistributor,
             Self::FLUID => ModuleKind::Fluid,
             Self::FLUID2 => ModuleKind::FluidMk2,
+            Self::ACTIVATOR => ModuleKind::Activator,
+            Self::CREATIVE => ModuleKind::Creative,
             other => ModuleKind::Registered(other.to_string()),
         }
     }
@@ -468,6 +536,8 @@ impl ModuleKind {
                 | ModuleKind::EnergyDistributor
                 | ModuleKind::Fluid
                 | ModuleKind::FluidMk2
+                | ModuleKind::Activator
+                | ModuleKind::Creative
         )
     }
 
@@ -520,6 +590,8 @@ impl ModuleKind {
             ModuleKind::EnergyDistributor => Self::ENERGY_DISTRIBUTOR,
             ModuleKind::Fluid => Self::FLUID,
             ModuleKind::FluidMk2 => Self::FLUID2,
+            ModuleKind::Activator => Self::ACTIVATOR,
+            ModuleKind::Creative => Self::CREATIVE,
             ModuleKind::Registered(item) => item,
         }
     }
@@ -534,6 +606,7 @@ impl ModuleKind {
             ModuleKind::SenderMk2 | ModuleKind::Distributor => Some(SENDER2_BASE_RANGE),
             ModuleKind::EnergyDistributor => Some(ENERGY_DIST_BASE_RANGE),
             ModuleKind::FluidMk2 => Some(FLUID2_BASE_RANGE),
+            ModuleKind::Activator => Some(ACTIVATOR_BASE_RANGE),
             ModuleKind::Vacuum => Some(VACUUM_BASE_RANGE),
             ModuleKind::Extruder1 => Some(EXTRUDER1_BASE_RANGE),
             ModuleKind::Extruder2 => Some(EXTRUDER2_BASE_RANGE),
@@ -547,6 +620,7 @@ impl ModuleKind {
             | ModuleKind::Player
             | ModuleKind::EnergyOutput
             | ModuleKind::Fluid
+            | ModuleKind::Creative
             | ModuleKind::Registered(_) => None,
         }
     }
@@ -560,6 +634,7 @@ impl ModuleKind {
             ModuleKind::SenderMk2 | ModuleKind::Distributor => Some(SENDER2_MAX_RANGE),
             ModuleKind::EnergyDistributor => Some(ENERGY_DIST_MAX_RANGE),
             ModuleKind::FluidMk2 => Some(FLUID2_MAX_RANGE),
+            ModuleKind::Activator => Some(ACTIVATOR_MAX_RANGE),
             ModuleKind::Vacuum => Some(VACUUM_MAX_RANGE),
             ModuleKind::Extruder1 => Some(EXTRUDER1_MAX_RANGE),
             ModuleKind::Extruder2 => Some(EXTRUDER2_MAX_RANGE),
@@ -573,6 +648,7 @@ impl ModuleKind {
             | ModuleKind::Player
             | ModuleKind::EnergyOutput
             | ModuleKind::Fluid
+            | ModuleKind::Creative
             | ModuleKind::Registered(_) => None,
         }
     }
@@ -595,6 +671,13 @@ impl ModuleKind {
             AugmentKind::RangeDown => self.base_range().map(|base| base - 1),
             AugmentKind::Stack => self.stack_augment_limit(),
             AugmentKind::Regulator => self.regulator_limit(),
+            AugmentKind::FilterRoundRobin => self.filter_round_robin_limit(),
+            AugmentKind::Redstone => Some(i32::try_from(REDSTONE_LIMIT).unwrap_or(i32::MAX)),
+            AugmentKind::Mimic => self.mimic_limit(),
+            AugmentKind::PickupDelay => self.pickup_delay_limit(),
+            AugmentKind::FastPickup => self.fast_pickup_limit(),
+            AugmentKind::XpVacuum => self.xp_vacuum_limit(),
+            AugmentKind::Pushing => self.pushing_limit(),
             AugmentKind::Registered(_) => Some(OTHER_PER_SLOT as i32),
         };
         limit.map_or(0, |count| u32::try_from(count.max(0)).unwrap_or(u32::MAX))
@@ -620,17 +703,998 @@ impl ModuleKind {
         (!NO_REGULATOR_AUGMENT.contains(&self.item()))
             .then(|| i32::try_from(REGULATOR_LIMIT).unwrap_or(i32::MAX))
     }
+
+    /// `FilterRoundRobinAugment.getMaxAugments`: one on every module except the
+    /// Creative Module, which takes none (its operation already walks the saved
+    /// stacks itself). Upstream tests the module class, so every other module —
+    /// including one this build only carries — takes one.
+    #[must_use]
+    pub fn filter_round_robin_limit(&self) -> Option<i32> {
+        (!NO_FILTER_ROUND_ROBIN.contains(&self.item()))
+            .then(|| i32::try_from(FILTER_ROUND_ROBIN_LIMIT).unwrap_or(i32::MAX))
+    }
+
+    /// `MimicAugment.getMaxAugments`: one on the Extruder Mk2 and none on every
+    /// other module (upstream tests the module class, so a module this build
+    /// only carries takes none either).
+    #[must_use]
+    pub fn mimic_limit(&self) -> Option<i32> {
+        (self == &ModuleKind::Extruder2).then(|| i32::try_from(MIMIC_LIMIT).unwrap_or(i32::MAX))
+    }
+
+    /// `PickupDelayAugment.getMaxAugments`: twenty on the Dropper Module and
+    /// the Flinger Module (upstream tests `instanceof DropperModule`, which the
+    /// Flinger extends), none on every other module.
+    #[must_use]
+    pub fn pickup_delay_limit(&self) -> Option<i32> {
+        matches!(self, ModuleKind::Dropper | ModuleKind::Flinger)
+            .then(|| i32::try_from(PICKUP_DELAY_LIMIT).unwrap_or(i32::MAX))
+    }
+
+    /// `FastPickupAugment.getMaxAugments`: one on the Vacuum Module and none on
+    /// every other module (upstream tests the module class).
+    #[must_use]
+    pub fn fast_pickup_limit(&self) -> Option<i32> {
+        (self == &ModuleKind::Vacuum).then(|| i32::try_from(FAST_PICKUP_LIMIT).unwrap_or(i32::MAX))
+    }
+
+    /// `XPVacuumAugment.getMaxAugments`: one on the Vacuum Module and none on
+    /// every other module (upstream tests the module class).
+    #[must_use]
+    pub fn xp_vacuum_limit(&self) -> Option<i32> {
+        (self == &ModuleKind::Vacuum).then(|| i32::try_from(XP_VACUUM_LIMIT).unwrap_or(i32::MAX))
+    }
+
+    /// `PushingAugment.getMaxAugments`: sixty-four on both Extruder modules and
+    /// none on every other module (upstream tests the module class).
+    #[must_use]
+    pub fn pushing_limit(&self) -> Option<i32> {
+        matches!(self, ModuleKind::Extruder1 | ModuleKind::Extruder2)
+            .then(|| i32::try_from(PUSHING_LIMIT).unwrap_or(i32::MAX))
+    }
 }
 
-/// A module's item filter: the ids it accepts, and whether that list is a
-/// whitelist (`ModuleFlags.whiteList`, default false = blacklist).
+// ---- Smart filters and the regular-expression matcher -----------------
+//
+// A smart filter is an item (`RegexFilter`, `ModFilter`, ...) placed in a
+// module's filter slot: upstream the item's data components hold its entries and
+// `Filter.createMatcher` compiles it to an `IItemMatcher`. This port keeps a
+// module's settings in the router's save, so the entries ride beside the item id
+// in the module entry, and the matcher is this enum.
+
+/// The most entries one smart filter holds. Upstream `RegexFilter.MAX_SIZE`,
+/// `ModFilter.MAX_SIZE` and `TagFilter.MAX_SIZE` are 6 (`InspectionFilter` 6,
+/// `BulkItemFilter` 54).
+pub const MAX_SMART_ENTRIES: usize = 6;
+
+/// The most stacks the Bulk Item Filter holds: upstream
+/// `BulkItemFilter.FILTER_SIZE` (54, a double chest).
+pub const MAX_BULK_ENTRIES: usize = 54;
+
+/// What a stack reports to an Inspection Filter, one evaluated number per
+/// subject (`InspectionMatcher.InspectionSubject.evaluator`): percentages for
+/// the gauged subjects, plain numbers for the rest. The glue measures them from
+/// the real stack (components and item capabilities are host reads), so the
+/// pure matcher only compares.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InspectionValues {
+    /// Percentage of durability left.
+    pub durability: Option<i32>,
+    /// Percentage of fluid held, over every tank.
+    pub fluid: Option<i32>,
+    /// Percentage of energy held.
+    pub energy: Option<i32>,
+    /// Highest enchantment level.
+    pub enchant: Option<i32>,
+    /// Food nutrition points.
+    pub food: Option<i32>,
+}
+
+/// One Inspection Filter subject: the stack property a comparison reads.
+/// Upstream `InspectionMatcher.InspectionSubject`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectionSubject {
+    /// Always absent: the GUI's unused cycle position.
+    None,
+    Durability,
+    Fluid,
+    Energy,
+    Enchant,
+    Food,
+}
+
+impl InspectionSubject {
+    /// The subject named by its serialized form; `None` for an unknown name,
+    /// as `StringRepresentable.fromEnum` refuses it.
+    #[must_use]
+    pub fn of(name: &str) -> Option<Self> {
+        match name {
+            "none" => Some(Self::None),
+            "durability" => Some(Self::Durability),
+            "fluid" => Some(Self::Fluid),
+            "energy" => Some(Self::Energy),
+            "enchant" => Some(Self::Enchant),
+            "food" => Some(Self::Food),
+            _ => None,
+        }
+    }
+
+    /// The serialized name (`getSerializedName`).
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Durability => "durability",
+            Self::Fluid => "fluid",
+            Self::Energy => "energy",
+            Self::Enchant => "enchant",
+            Self::Food => "food",
+        }
+    }
+
+    /// The number this subject reads from a stack's measured values
+    /// (`evaluator.apply(stack)`).
+    #[must_use]
+    pub fn value(self, values: &InspectionValues) -> Option<i32> {
+        match self {
+            Self::None => None,
+            Self::Durability => values.durability,
+            Self::Fluid => values.fluid,
+            Self::Energy => values.energy,
+            Self::Enchant => values.enchant,
+            Self::Food => values.food,
+        }
+    }
+}
+
+/// One Inspection Filter operator. Upstream `InspectionMatcher.InspectionOp`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectionOp {
+    /// Always false: the GUI's unused cycle position.
+    None,
+    Gt,
+    Lt,
+    Le,
+    Ge,
+    Eq,
+    Ne,
+}
+
+impl InspectionOp {
+    /// The operator named by its serialized form; `None` for anything else.
+    #[must_use]
+    pub fn of(name: &str) -> Option<Self> {
+        match name {
+            "none" => Some(Self::None),
+            "gt" => Some(Self::Gt),
+            "lt" => Some(Self::Lt),
+            "le" => Some(Self::Le),
+            "ge" => Some(Self::Ge),
+            "eq" => Some(Self::Eq),
+            "ne" => Some(Self::Ne),
+            _ => None,
+        }
+    }
+
+    /// The serialized name (`getSerializedName`, lower case).
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Gt => "gt",
+            Self::Lt => "lt",
+            Self::Le => "le",
+            Self::Ge => "ge",
+            Self::Eq => "eq",
+            Self::Ne => "ne",
+        }
+    }
+
+    /// `InspectionOp.test(value, target)`.
+    #[must_use]
+    pub fn test(self, value: i32, target: i32) -> bool {
+        match self {
+            Self::None => false,
+            Self::Gt => value > target,
+            Self::Lt => value < target,
+            Self::Le => value <= target,
+            Self::Ge => value >= target,
+            Self::Eq => value == target,
+            Self::Ne => value != target,
+        }
+    }
+}
+
+/// One saved Inspection Filter comparison: `{subject, op, target}`. Its text
+/// form is `"<subject> <op> <target>"`, the canonical spelling the filter saves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comparison {
+    pub subject: InspectionSubject,
+    pub op: InspectionOp,
+    pub target: i32,
+}
+
+impl Comparison {
+    /// Parse `"<subject> <op> <target>"`; anything else is refused.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.split_whitespace();
+        let subject = InspectionSubject::of(parts.next()?)?;
+        let op = InspectionOp::of(parts.next()?)?;
+        let target = parts.next()?.parse::<i32>().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Comparison {
+            subject,
+            op,
+            target,
+        })
+    }
+
+    /// `Comparison.test(stack)`: the subject's value, or -1 when the stack does
+    /// not answer it (upstream's `val.orElse(-1)`), against the target.
+    #[must_use]
+    pub fn test(&self, values: &InspectionValues) -> bool {
+        self.op
+            .test(self.subject.value(values).unwrap_or(-1), self.target)
+    }
+
+    /// The canonical saved text.
+    #[must_use]
+    pub fn label(&self) -> String {
+        format!("{} {} {}", self.subject.name(), self.op.name(), self.target)
+    }
+}
+
+/// A smart filter item's saved payload, matched against the item being tested.
+#[derive(Debug, Clone)]
+pub enum SmartFilter {
+    /// `RegexFilter` -> `RegexMatcher`: Java-style regexes matched against the
+    /// item's registry path (after the colon), case-insensitively.
+    Regex(Vec<String>),
+    /// `ModFilter` -> `ModMatcher`: item registry namespaces.
+    Mod(Vec<String>),
+    /// `BulkItemFilter` -> `BulkItemMatcher`: the item ids saved in its stack
+    /// slots (upstream keeps up to 54 stacks and tests them through
+    /// `SetofItemStack`; this port has no module flags, so it matches the id).
+    Bulk(Vec<String>),
+    /// `TagFilter` -> `TagMatcher`: item tag ids. The tag service is the
+    /// game's, so the glue resolves each tag to its member item ids before a
+    /// module runs and stores them in `members` - a cache, not saved state.
+    Tag {
+        tags: Vec<String>,
+        members: Vec<String>,
+    },
+    /// `InspectionFilter` -> `InspectionMatcher`: saved comparisons
+    /// (`"durability lt 50"`), joined match-any (the default) or match-all,
+    /// tested against the stack's evaluated values.
+    Inspection {
+        comparisons: Vec<String>,
+        match_all: bool,
+    },
+}
+
+// The resolved tag members are a cache: two filters with the same saved
+/// entries are the same filter, whether or not the game has resolved them.
+impl PartialEq for SmartFilter {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (SmartFilter::Regex(a), SmartFilter::Regex(b))
+            | (SmartFilter::Mod(a), SmartFilter::Mod(b))
+            | (SmartFilter::Bulk(a), SmartFilter::Bulk(b)) => a == b,
+            (SmartFilter::Tag { tags: a, .. }, SmartFilter::Tag { tags: b, .. }) => a == b,
+            (
+                SmartFilter::Inspection {
+                    comparisons: a,
+                    match_all: aa,
+                },
+                SmartFilter::Inspection {
+                    comparisons: b,
+                    match_all: ab,
+                },
+            ) => a == b && aa == ab,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for SmartFilter {}
+
+impl SmartFilter {
+    /// The smart filter an item id names, with no entries; `None` when the id is
+    /// not a smart filter this slice runs.
+    #[must_use]
+    pub fn of(item: &str) -> Option<Self> {
+        match item {
+            "modularrouters:regex_filter" => Some(SmartFilter::Regex(Vec::new())),
+            "modularrouters:mod_filter" => Some(SmartFilter::Mod(Vec::new())),
+            "modularrouters:bulk_item_filter" => Some(SmartFilter::Bulk(Vec::new())),
+            "modularrouters:tag_filter" => Some(SmartFilter::Tag {
+                tags: Vec::new(),
+                members: Vec::new(),
+            }),
+            "modularrouters:inspection_filter" => Some(SmartFilter::Inspection {
+                comparisons: Vec::new(),
+                match_all: false,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The entries saved in this filter, in order (a tag filter's tag ids).
+    #[must_use]
+    pub fn entries(&self) -> &[String] {
+        match self {
+            SmartFilter::Regex(entries)
+            | SmartFilter::Mod(entries)
+            | SmartFilter::Bulk(entries) => entries,
+            SmartFilter::Tag { tags, .. } => tags,
+            SmartFilter::Inspection { comparisons, .. } => comparisons,
+        }
+    }
+
+    /// The most entries this kind holds: `MAX_BULK_ENTRIES` for the bulk item
+    /// filter, `MAX_SMART_ENTRIES` for the string filters.
+    #[must_use]
+    pub fn limit(&self) -> usize {
+        match self {
+            SmartFilter::Bulk(_) => MAX_BULK_ENTRIES,
+            _ => MAX_SMART_ENTRIES,
+        }
+    }
+
+    /// Add one entry, refusing a duplicate and a list that is full (upstream's
+    /// GUI does not add past its `MAX_SIZE` either). True when the list changed.
+    pub fn add(&mut self, entry: &str) -> bool {
+        if entry.is_empty() {
+            return false;
+        }
+        // An inspection comparison is validated and saved in its canonical
+        // spelling; every other kind saves the text as given.
+        let canonical = match self {
+            SmartFilter::Inspection { .. } => match Comparison::parse(entry) {
+                Some(comparison) => comparison.label(),
+                None => return false,
+            },
+            _ => entry.to_string(),
+        };
+        if self.entries().len() >= self.limit()
+            || self.entries().iter().any(|held| held == &canonical)
+        {
+            return false;
+        }
+        match self {
+            SmartFilter::Tag { tags, members } => {
+                tags.push(canonical);
+                // The member cache belongs to the old tag list.
+                members.clear();
+            }
+            SmartFilter::Regex(entries)
+            | SmartFilter::Mod(entries)
+            | SmartFilter::Bulk(entries) => entries.push(canonical),
+            SmartFilter::Inspection { comparisons, .. } => comparisons.push(canonical),
+        }
+        true
+    }
+
+    /// Remove one entry; true when it was there. An inspection comparison is
+    /// matched by its canonical spelling, so `"durability  lt 50"` removes the
+    /// saved `"durability lt 50"`.
+    pub fn remove(&mut self, entry: &str) -> bool {
+        let before = self.entries().len();
+        match self {
+            SmartFilter::Tag { tags, members } => {
+                tags.retain(|held| held != entry);
+                if tags.len() != before {
+                    members.clear();
+                }
+            }
+            SmartFilter::Regex(entries)
+            | SmartFilter::Mod(entries)
+            | SmartFilter::Bulk(entries) => entries.retain(|held| held != entry),
+            SmartFilter::Inspection { comparisons, .. } => {
+                let canonical = Comparison::parse(entry)
+                    .map(|comparison| comparison.label())
+                    .unwrap_or_else(|| entry.to_string());
+                comparisons.retain(|held| held != &canonical);
+            }
+        }
+        self.entries().len() != before
+    }
+
+    /// Drop every entry.
+    pub fn clear(&mut self) {
+        match self {
+            SmartFilter::Tag { tags, members } => {
+                tags.clear();
+                members.clear();
+            }
+            SmartFilter::Regex(entries)
+            | SmartFilter::Mod(entries)
+            | SmartFilter::Bulk(entries) => entries.clear(),
+            SmartFilter::Inspection { comparisons, .. } => comparisons.clear(),
+        }
+    }
+
+    /// Whether an Inspection Filter's comparisons are joined match-all (every
+    /// one must match) rather than the default match-any.
+    #[must_use]
+    pub fn match_all(&self) -> bool {
+        matches!(
+            self,
+            SmartFilter::Inspection {
+                match_all: true,
+                ..
+            }
+        )
+    }
+
+    /// Join an Inspection Filter's comparisons match-all (`true`) or
+    /// match-any; harmless on another kind. Upstream toggles
+    /// `ComparisonList.matchAll` in the filter GUI.
+    pub fn set_match_all(&mut self, all: bool) {
+        if let SmartFilter::Inspection { match_all, .. } = self {
+            *match_all = all;
+        }
+    }
+
+    /// A tag filter's tag ids, for the glue to resolve; `None` for any other
+    /// kind.
+    #[must_use]
+    pub fn tag_names(&self) -> Option<&[String]> {
+        match self {
+            SmartFilter::Tag { tags, .. } => Some(tags),
+            _ => None,
+        }
+    }
+
+    /// The member item ids the game's tags resolved to (a tag filter only).
+    #[must_use]
+    pub fn members(&self) -> &[String] {
+        match self {
+            SmartFilter::Tag { members, .. } => members,
+            _ => &[],
+        }
+    }
+
+    /// Replace the tag filter's resolved member list; harmless on another kind.
+    pub fn set_tag_members(&mut self, resolved: Vec<String>) {
+        if let SmartFilter::Tag { members, .. } = self {
+            *members = resolved;
+        }
+    }
+
+    /// `IItemMatcher.matchItem` for an item id: a regex matches the registry
+    /// path, a mod filter the namespace, a bulk filter its saved ids, a tag
+    /// filter the members the game resolved. Upstream passes the whole stack
+    /// to matchers that read components; none of these reads more than the id.
+    #[must_use]
+    pub fn matches(&self, item: &str) -> bool {
+        self.matches_with(item, &InspectionValues::default())
+    }
+
+    /// [`Self::matches`] with the stack's evaluated inspection values, for the
+    /// matcher that reads more than the item id.
+    #[must_use]
+    pub fn matches_with(&self, item: &str, values: &InspectionValues) -> bool {
+        match self {
+            SmartFilter::Regex(patterns) => {
+                let path = item.split_once(':').map_or(item, |(_, path)| path);
+                patterns.iter().any(|pattern| regex_matches(pattern, path))
+            }
+            SmartFilter::Mod(mods) => {
+                let namespace = item
+                    .split_once(':')
+                    .map_or("minecraft", |(namespace, _)| namespace);
+                mods.iter().any(|held| held == namespace)
+            }
+            SmartFilter::Bulk(ids) => ids.iter().any(|held| held == item),
+            SmartFilter::Tag { members, .. } => members.iter().any(|held| held == item),
+            // `InspectionMatcher.matchItem`: nothing matches an empty list;
+            // match-all needs every comparison, match-any the first that does.
+            SmartFilter::Inspection {
+                comparisons,
+                match_all,
+            } => {
+                if comparisons.is_empty() {
+                    return false;
+                }
+                let matched =
+                    |text: &String| Comparison::parse(text).is_some_and(|c| c.test(values));
+                if *match_all {
+                    comparisons.iter().all(matched)
+                } else {
+                    comparisons.iter().any(matched)
+                }
+            }
+        }
+    }
+}
+
+// ---- A small regular-expression engine --------------------------------
+//
+// `RegexMatcher` compiles Java regexes with `Pattern.CASE_INSENSITIVE` and calls
+// `.find()`. This engine runs the subset an item filter needs - literals, `.`,
+// classes, groups, alternation, the usual quantifiers, anchors and the
+// `\d`/`\w`/`\s` classes - case-insensitively, searching anywhere in the text.
+// It backtracks with a step budget, the same defence against a pathological
+// pattern that upstream's 256-read `LimitedReadCharSequence` is.
+
+/// How many matching steps one test may take before it answers false: a
+/// catastrophic pattern (`(a+)+$`) backtracks exponentially, and a router tick
+/// must stay bounded.
+const REGEX_STEP_BUDGET: u32 = 1 << 16;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RegexNode {
+    Empty,
+    Literal(char),
+    Any,
+    Class {
+        negated: bool,
+        ranges: Vec<(char, char)>,
+    },
+    Start,
+    End,
+    Concat(Vec<RegexNode>),
+    Alt(Vec<RegexNode>),
+    Repeat {
+        node: Box<RegexNode>,
+        min: u32,
+        max: Option<u32>,
+    },
+}
+
+/// Does `pattern` match anywhere in `text`? Case-insensitive, like upstream's
+/// `Pattern.CASE_INSENSITIVE`; an invalid pattern matches nothing (upstream logs
+/// it and skips it), and a pathological one is cut off by the step budget.
+#[must_use]
+pub fn regex_matches(pattern: &str, text: &str) -> bool {
+    let Some(node) = regex_parse(pattern) else {
+        return false;
+    };
+    let chars: Vec<char> = text.chars().collect();
+    let mut budget = REGEX_STEP_BUDGET;
+    // `find()`: try every start position; `^` still anchors to the text's start.
+    for start in 0..=chars.len() {
+        if match_node(&node, &chars, start, &mut |_, _| true, &mut budget) {
+            return true;
+        }
+        if budget == 0 {
+            return false;
+        }
+    }
+    false
+}
+
+fn regex_parse(pattern: &str) -> Option<RegexNode> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut parser = RegexParser {
+        chars: &chars,
+        at: 0,
+    };
+    let node = parser.alt()?;
+    (parser.at == chars.len()).then_some(node)
+}
+
+struct RegexParser<'a> {
+    chars: &'a [char],
+    at: usize,
+}
+
+impl RegexParser<'_> {
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.at).copied()
+    }
+
+    fn next(&mut self) -> Option<char> {
+        let c = self.peek();
+        self.at += 1;
+        c
+    }
+
+    /// `alt := concat ('|' concat)*`
+    fn alt(&mut self) -> Option<RegexNode> {
+        let mut branches = vec![self.concat()?];
+        while self.peek() == Some('|') {
+            self.at += 1;
+            branches.push(self.concat()?);
+        }
+        Some(if branches.len() == 1 {
+            branches.pop()?
+        } else {
+            RegexNode::Alt(branches)
+        })
+    }
+
+    /// `concat := repeat*`
+    fn concat(&mut self) -> Option<RegexNode> {
+        let mut nodes = Vec::new();
+        while let Some(c) = self.peek() {
+            if c == '|' || c == ')' {
+                break;
+            }
+            nodes.push(self.repeat()?);
+        }
+        Some(match nodes.len() {
+            0 => RegexNode::Empty,
+            1 => nodes.pop()?,
+            _ => RegexNode::Concat(nodes),
+        })
+    }
+
+    /// `repeat := atom quantifier?`
+    fn repeat(&mut self) -> Option<RegexNode> {
+        let atom = self.atom()?;
+        let Some(c) = self.peek() else {
+            return Some(atom);
+        };
+        let (min, max) = match c {
+            '*' => {
+                self.at += 1;
+                (0, None)
+            }
+            '+' => {
+                self.at += 1;
+                (1, None)
+            }
+            '?' => {
+                self.at += 1;
+                (0, Some(1))
+            }
+            '{' => {
+                // `{m}`, `{m,}` or `{m,n}`; anything else is a literal brace.
+                let start = self.at;
+                self.at += 1;
+                let Some(min) = self.number() else {
+                    self.at = start;
+                    return Some(atom);
+                };
+                let max = match self.next() {
+                    Some('}') => Some(min),
+                    Some(',') => {
+                        if self.peek() == Some('}') {
+                            self.at += 1;
+                            None
+                        } else {
+                            let max = self.number()?;
+                            if self.next() != Some('}') {
+                                return None;
+                            }
+                            Some(max)
+                        }
+                    }
+                    _ => return None,
+                };
+                (min, max)
+            }
+            _ => return Some(atom),
+        };
+        // A lazy suffix (`*?`) does not change whether anything matches.
+        if self.peek() == Some('?') {
+            self.at += 1;
+        }
+        Some(RegexNode::Repeat {
+            node: Box::new(atom),
+            min,
+            max,
+        })
+    }
+
+    fn number(&mut self) -> Option<u32> {
+        let mut n: u32 = 0;
+        let mut any = false;
+        while let Some(c) = self.peek() {
+            let Some(d) = c.to_digit(10) else {
+                break;
+            };
+            n = n.checked_mul(10)?.checked_add(d)?;
+            any = true;
+            self.at += 1;
+        }
+        any.then_some(n)
+    }
+
+    /// `atom := '(' alt ')' | '[' class ']' | '.' | '^' | '$' | escape | literal`
+    fn atom(&mut self) -> Option<RegexNode> {
+        match self.next()? {
+            '(' => {
+                // `(?:...)` is a group without capture; this engine captures
+                // nothing, so both spellings are the same node.
+                if self.peek() == Some('?') {
+                    self.at += 1;
+                    if self.peek() == Some(':') {
+                        self.at += 1;
+                    } else {
+                        return None;
+                    }
+                }
+                let node = self.alt()?;
+                if self.next() != Some(')') {
+                    return None;
+                }
+                Some(node)
+            }
+            '[' => self.class(),
+            '.' => Some(RegexNode::Any),
+            '^' => Some(RegexNode::Start),
+            '$' => Some(RegexNode::End),
+            '\\' => self.escape(),
+            // A bare quantifier has nothing to repeat.
+            '*' | '+' | '?' => None,
+            c => Some(RegexNode::Literal(c)),
+        }
+    }
+
+    fn escape(&mut self) -> Option<RegexNode> {
+        let c = self.next()?;
+        Some(match c {
+            'd' => RegexNode::Class {
+                negated: false,
+                ranges: vec![('0', '9')],
+            },
+            'D' => RegexNode::Class {
+                negated: true,
+                ranges: vec![('0', '9')],
+            },
+            'w' => RegexNode::Class {
+                negated: false,
+                ranges: vec![('a', 'z'), ('A', 'Z'), ('0', '9'), ('_', '_')],
+            },
+            'W' => RegexNode::Class {
+                negated: true,
+                ranges: vec![('a', 'z'), ('A', 'Z'), ('0', '9'), ('_', '_')],
+            },
+            's' => RegexNode::Class {
+                negated: false,
+                ranges: vec![(' ', ' '), ('\t', '\t'), ('\n', '\n'), ('\r', '\r')],
+            },
+            'S' => RegexNode::Class {
+                negated: true,
+                ranges: vec![(' ', ' '), ('\t', '\t'), ('\n', '\n'), ('\r', '\r')],
+            },
+            'n' => RegexNode::Literal('\n'),
+            't' => RegexNode::Literal('\t'),
+            'r' => RegexNode::Literal('\r'),
+            c => RegexNode::Literal(c),
+        })
+    }
+
+    /// `class := '[' '^'? item+ ']'`, an item a char or `a-z` range. Escapes
+    /// inside a class are the escaped char itself (`\d` is not expanded here).
+    fn class(&mut self) -> Option<RegexNode> {
+        let negated = if self.peek() == Some('^') {
+            self.at += 1;
+            true
+        } else {
+            false
+        };
+        let mut ranges = Vec::new();
+        let mut first = true;
+        loop {
+            let c = self.next()?;
+            if c == ']' && !first {
+                break;
+            }
+            first = false;
+            let low = if c == '\\' { self.class_escape()? } else { c };
+            // A dash is a range unless it ends the class (`[a-]`).
+            if self.peek() == Some('-') && self.chars.get(self.at + 1).copied() != Some(']') {
+                self.at += 1;
+                let c = self.next()?;
+                let high = if c == '\\' { self.class_escape()? } else { c };
+                ranges.push((low, high));
+            } else {
+                ranges.push((low, low));
+            }
+        }
+        Some(RegexNode::Class { negated, ranges })
+    }
+
+    fn class_escape(&mut self) -> Option<char> {
+        Some(match self.next()? {
+            'n' => '\n',
+            't' => '\t',
+            'r' => '\r',
+            c => c,
+        })
+    }
+}
+
+/// One char compared case-insensitively, in ASCII as Java's default
+/// `CASE_INSENSITIVE` does (item ids are ASCII).
+fn regex_char_eq(a: char, b: char) -> bool {
+    a.eq_ignore_ascii_case(&b)
+}
+
+fn regex_fold(c: char) -> char {
+    c.to_ascii_lowercase()
+}
+
+/// The continuation-passing matcher: `cont` is called with the position after
+/// this node and the remaining budget, and answering true means the rest of the
+/// pattern matched too.
+fn match_node(
+    node: &RegexNode,
+    chars: &[char],
+    pos: usize,
+    cont: &mut dyn FnMut(usize, &mut u32) -> bool,
+    budget: &mut u32,
+) -> bool {
+    if *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
+    match node {
+        RegexNode::Empty => cont(pos, budget),
+        RegexNode::Literal(c) => match chars.get(pos) {
+            Some(&held) if regex_char_eq(held, *c) => cont(pos + 1, budget),
+            _ => false,
+        },
+        RegexNode::Any => match chars.get(pos) {
+            Some(_) => cont(pos + 1, budget),
+            None => false,
+        },
+        RegexNode::Class { negated, ranges } => match chars.get(pos) {
+            Some(&held) => {
+                let folded = regex_fold(held);
+                let inside = ranges
+                    .iter()
+                    .any(|&(low, high)| regex_fold(low) <= folded && folded <= regex_fold(high));
+                if inside != *negated {
+                    cont(pos + 1, budget)
+                } else {
+                    false
+                }
+            }
+            None => false,
+        },
+        RegexNode::Start => pos == 0 && cont(pos, budget),
+        RegexNode::End => pos == chars.len() && cont(pos, budget),
+        RegexNode::Concat(nodes) => match_nodes(nodes, chars, pos, cont, budget),
+        RegexNode::Alt(branches) => branches
+            .iter()
+            .any(|branch| match_node(branch, chars, pos, cont, budget)),
+        RegexNode::Repeat { node, min, max } => {
+            match_repeat(node, *min, *max, chars, pos, cont, budget)
+        }
+    }
+}
+
+fn match_nodes(
+    nodes: &[RegexNode],
+    chars: &[char],
+    pos: usize,
+    cont: &mut dyn FnMut(usize, &mut u32) -> bool,
+    budget: &mut u32,
+) -> bool {
+    match nodes.split_first() {
+        None => cont(pos, budget),
+        Some((first, rest)) => match_node(
+            first,
+            chars,
+            pos,
+            &mut |next, budget| match_nodes(rest, chars, next, cont, budget),
+            budget,
+        ),
+    }
+}
+
+/// Greedy repetition: try one more iteration first, then stop when the minimum
+/// is reached. An iteration that consumed nothing stops the loop (repeating an
+/// empty match cannot change what the rest sees).
+fn match_repeat(
+    node: &RegexNode,
+    min: u32,
+    max: Option<u32>,
+    chars: &[char],
+    pos: usize,
+    cont: &mut dyn FnMut(usize, &mut u32) -> bool,
+    budget: &mut u32,
+) -> bool {
+    if max == Some(0) {
+        return cont(pos, budget);
+    }
+    let matched = match_node(
+        node,
+        chars,
+        pos,
+        &mut |next, budget| {
+            let (min, max) = if next == pos {
+                (0, Some(0))
+            } else {
+                (min.saturating_sub(1), max.map(|m| m - 1))
+            };
+            match_repeat(node, min, max, chars, next, cont, budget)
+        },
+        budget,
+    );
+    if matched {
+        return true;
+    }
+    if min == 0 { cont(pos, budget) } else { false }
+}
+
+/// One entry of a module's filter: the item id, the count a raw-stack module
+/// (the Creative Module, `shouldStoreRawFilterItems`) saved with it, and - when
+/// the item is a smart filter - that filter's saved entries. Every other module
+/// tests the id only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilterEntry {
+    pub item: String,
+    pub count: u32,
+    smart: Option<SmartFilter>,
+}
+
+impl FilterEntry {
+    /// An entry of `count` of `item`. A count of zero is an empty stack, which
+    /// is not an entry: [`Filter::stacks`] drops it.
+    #[must_use]
+    pub fn new(item: &str, count: u32) -> Self {
+        FilterEntry {
+            item: item.to_string(),
+            count,
+            smart: None,
+        }
+    }
+
+    /// An entry naming a smart filter item and the entries saved with it.
+    #[must_use]
+    pub fn smart(item: &str, smart: SmartFilter) -> Self {
+        FilterEntry {
+            item: item.to_string(),
+            count: 1,
+            smart: Some(smart),
+        }
+    }
+
+    /// The smart filter's payload, when this entry is one.
+    #[must_use]
+    pub fn smart_filter(&self) -> Option<&SmartFilter> {
+        self.smart.as_ref()
+    }
+
+    /// The payload for an edit; `None` when this is a plain entry.
+    pub fn smart_filter_mut(&mut self) -> Option<&mut SmartFilter> {
+        self.smart.as_mut()
+    }
+
+    /// `IItemMatcher.matchItem`: a plain entry tests the id, a smart one its own
+    /// matcher.
+    #[must_use]
+    pub fn matches(&self, item: &str) -> bool {
+        self.matches_with(item, &InspectionValues::default())
+    }
+
+    /// [`Self::matches`] with the tested stack's evaluated inspection values.
+    #[must_use]
+    pub fn matches_with(&self, item: &str, values: &InspectionValues) -> bool {
+        match &self.smart {
+            Some(smart) => smart.matches_with(item, values),
+            None => self.item == item,
+        }
+    }
+}
+
+/// A module's item filter: the entries it lists, whether that list is a
+/// whitelist (`ModuleFlags.whiteList`, default false = blacklist), and - with a
+/// Filter Round Robin Augment installed - the one entry the next test matches
+/// and the saved cursor that picks it. An entry carries the count its raw stack
+/// was saved with; only the id is tested.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Filter {
     whitelist: bool,
-    items: Vec<String>,
+    items: Vec<FilterEntry>,
+    /// `Filter.roundRobin`: test one entry per operation instead of the whole
+    /// list, switched by the augment.
+    round_robin: bool,
+    /// `Filter.rrCounter`: the entry the next test matches, saved in the
+    /// module's entry so it survives a tick and a relaunch.
+    rr_counter: usize,
 }
 
-/// The most item ids one filter lists. Upstream's filter GUI is a fixed row of
+/// The most entries one filter lists. Upstream's filter GUI is a fixed row of
 /// slots; this slice's list is what a save can grow, so the bound lives here.
 pub const MAX_FILTER_ITEMS: usize = 16;
 
@@ -641,24 +1705,58 @@ impl Filter {
         Filter {
             whitelist: false,
             items: Vec::new(),
+            round_robin: false,
+            rr_counter: 0,
         }
     }
 
+    /// An id-only filter: one of each item, the common case and the shape an
+    /// older save writes.
     pub fn new(whitelist: bool, items: Vec<String>) -> Self {
-        let mut items = items;
+        Filter::stacks(
+            whitelist,
+            items
+                .into_iter()
+                .map(|item| FilterEntry::new(&item, 1))
+                .collect(),
+        )
+    }
+
+    /// A filter of raw stacks (item and count), as the Creative Module keeps
+    /// them. Empty stacks are not entries, and the list is capped.
+    pub fn stacks(whitelist: bool, items: Vec<FilterEntry>) -> Self {
+        let mut items: Vec<FilterEntry> =
+            items.into_iter().filter(|entry| entry.count > 0).collect();
         // The saved list is scanned on every router tick: an edit must not be able
         // to grow it without bound, and a save with more entries keeps the first
         // ones rather than being refused whole.
         items.truncate(MAX_FILTER_ITEMS);
-        Filter { whitelist, items }
+        Filter {
+            whitelist,
+            items,
+            round_robin: false,
+            rr_counter: 0,
+        }
     }
 
     pub fn whitelist(&self) -> bool {
         self.whitelist
     }
 
-    pub fn items(&self) -> &[String] {
+    pub fn entries(&self) -> &[FilterEntry] {
         &self.items
+    }
+
+    /// The entries for an edit that rewrites them in place (the glue resolving
+    /// a tag filter's members before a module runs).
+    pub fn entries_mut(&mut self) -> &mut [FilterEntry] {
+        &mut self.items
+    }
+
+    /// One entry for an edit, by index (the filter GUI's slots, which this port
+    /// edits by command).
+    pub fn entry_mut(&mut self, index: usize) -> Option<&mut FilterEntry> {
+        self.items.get_mut(index)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -667,9 +1765,113 @@ impl Filter {
 
     /// `Filter.test`: a whitelist takes only its own entries (and nothing when
     /// empty), a blacklist takes everything but them.
+    ///
+    /// Under round robin (the Filter Round Robin Augment) only the entry at the
+    /// saved cursor is tested, and a whitelist takes exactly it while a blacklist
+    /// takes everything but it. An empty list has no entry to test, so it falls
+    /// back to the ordinary test, exactly as upstream's `!matchers.isEmpty()`
+    /// guard does.
     pub fn accepts(&self, item: &str) -> bool {
-        let listed = self.items.iter().any(|entry| entry == item);
+        self.accepts_with(item, &InspectionValues::default())
+    }
+
+    /// [`Self::accepts`] with the tested stack's evaluated inspection values
+    /// (what an Inspection Filter in the slot compares).
+    pub fn accepts_with(&self, item: &str, values: &InspectionValues) -> bool {
+        if self.round_robin
+            && let Some(entry) = self.items.get(self.rr_counter)
+        {
+            let matched = entry.matches_with(item, values);
+            return if self.whitelist { matched } else { !matched };
+        }
+        let listed = self
+            .items
+            .iter()
+            .any(|entry| entry.matches_with(item, values));
         if self.whitelist { listed } else { !listed }
+    }
+
+    /// The same filter with round robin switched on or off - the augment is the
+    /// switch, and the saved cursor is kept while it is off, as the counter stays
+    /// on the module item upstream.
+    #[must_use]
+    pub fn with_round_robin(mut self, on: bool) -> Self {
+        self.set_round_robin(on);
+        self
+    }
+
+    /// Switch round robin on or off, normalising the cursor to the entry list.
+    pub fn set_round_robin(&mut self, on: bool) {
+        self.round_robin = on;
+        self.normalise_counter();
+    }
+
+    /// Whether the next test matches one entry instead of the whole list.
+    #[must_use]
+    pub fn round_robin(&self) -> bool {
+        self.round_robin
+    }
+
+    /// The entry the next test matches.
+    #[must_use]
+    pub fn rr_counter(&self) -> usize {
+        self.rr_counter
+    }
+
+    /// Put the cursor on `counter`, normalised to the entry list.
+    pub fn set_rr_counter(&mut self, counter: usize) {
+        self.rr_counter = counter;
+        self.normalise_counter();
+    }
+
+    /// A saved counter past the list (or a list that shrank under it) indexes
+    /// from the start, as `Filter`'s constructor wraps it.
+    fn normalise_counter(&mut self) {
+        if self.items.is_empty() {
+            self.rr_counter = 0;
+        } else if self.round_robin {
+            self.rr_counter %= self.items.len();
+        }
+    }
+
+    /// `Filter.cycleRoundRobin` without writing it back: the cursor one
+    /// successful operation later, `Some` only under round robin. An empty list
+    /// stays at zero (upstream increments and wraps in the same step).
+    #[must_use]
+    pub fn next_round_robin(&self) -> Option<usize> {
+        self.round_robin.then(|| {
+            if self.items.is_empty() {
+                0
+            } else {
+                (self.rr_counter + 1) % self.items.len()
+            }
+        })
+    }
+
+    /// `Filter.cycleRoundRobin`: advance the cursor, wrapping at the entry
+    /// count; `Some` only under round robin.
+    pub fn cycle_round_robin(&mut self) -> Option<usize> {
+        let next = self.next_round_robin()?;
+        self.rr_counter = next;
+        Some(next)
+    }
+}
+
+/// Split a filter text `item` or `item x<count>` into the id and the count
+/// (one when there is none). The count is the raw stack a Creative Module
+/// mints, the ghost slot's number without a GUI; a zero count is an empty
+/// stack, so the smallest is one.
+#[must_use]
+pub fn split_count(text: &str) -> (&str, u32) {
+    let Some((id, tail)) = text.rsplit_once(' ') else {
+        return (text, 1);
+    };
+    let Some(digits) = tail.strip_prefix('x') else {
+        return (text, 1);
+    };
+    match digits.parse::<u32>() {
+        Ok(count) => (id, count.max(1)),
+        Err(_) => (text, 1),
     }
 }
 
@@ -1126,7 +2328,9 @@ pub fn detector_emissions(
         return out;
     };
     for module in modules {
-        if module.kind != ModuleKind::Detector || !module.filter.accepts(&stack.item) {
+        if module.kind != ModuleKind::Detector
+            || !module.filter.accepts_with(&stack.item, &stack.inspection)
+        {
             continue;
         }
         let settings = module.detector();
@@ -1140,6 +2344,83 @@ pub fn detector_emissions(
         }
     }
     out
+}
+
+/// A module's saved redstone mode (`RedstoneBehaviour` upstream): ALWAYS runs
+/// whatever the router's signal is, LOW only while it is unpowered, HIGH only
+/// while it is powered, PULSE only on the operation a rising edge triggered,
+/// and NEVER never runs. The module screen's redstone button sets it, and that
+/// button exists only with a Redstone Augment installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum RedstoneBehaviour {
+    /// `ALWAYS`: run whatever the signal is (the default, and what a module
+    /// without the augment keeps).
+    #[default]
+    Always,
+    /// `LOW`: run while the router reads no signal.
+    Low,
+    /// `HIGH`: run while it reads one.
+    High,
+    /// `NEVER`: never run (the GUI's off switch).
+    Never,
+    /// `PULSE`: run only on the operation a rising edge triggered.
+    Pulse,
+}
+
+impl RedstoneBehaviour {
+    /// Every mode, in the order the command lists them.
+    pub const ALL: [RedstoneBehaviour; 5] = [
+        RedstoneBehaviour::Always,
+        RedstoneBehaviour::Low,
+        RedstoneBehaviour::High,
+        RedstoneBehaviour::Never,
+        RedstoneBehaviour::Pulse,
+    ];
+
+    /// `RedstoneBehaviour.forValue`: the mode a saved name is; an unknown name
+    /// reads ALWAYS, as upstream's `valueOf` fallback does.
+    #[must_use]
+    pub fn of(name: &str) -> Self {
+        match name {
+            "low" => RedstoneBehaviour::Low,
+            "high" => RedstoneBehaviour::High,
+            "never" => RedstoneBehaviour::Never,
+            "pulse" => RedstoneBehaviour::Pulse,
+            _ => RedstoneBehaviour::Always,
+        }
+    }
+
+    /// The name the save and the command use (`getSerializedName`).
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            RedstoneBehaviour::Always => "always",
+            RedstoneBehaviour::Low => "low",
+            RedstoneBehaviour::High => "high",
+            RedstoneBehaviour::Never => "never",
+            RedstoneBehaviour::Pulse => "pulse",
+        }
+    }
+
+    /// The mode a `/modularrouters redstone … <mode>` word names.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.name() == name)
+    }
+
+    /// `RedstoneBehaviour.shouldRun(powered, pulsed)`: whether a module with
+    /// this mode runs in an operation reading `powered` and `pulsed`. A pulse
+    /// counts as powered (upstream's `powered = pulsed || power > 0`).
+    #[must_use]
+    pub fn should_run(self, powered: bool, pulsed: bool) -> bool {
+        match self {
+            RedstoneBehaviour::Always => true,
+            RedstoneBehaviour::Low => !powered,
+            RedstoneBehaviour::High => powered,
+            RedstoneBehaviour::Never => false,
+            RedstoneBehaviour::Pulse => pulsed,
+        }
+    }
 }
 
 /// A module installed in one slot: what it is, where it points, what it takes,
@@ -1157,6 +2438,9 @@ pub struct Module {
     /// `ModuleSettings.regulatorAmount`: what a Regulator Augment makes the
     /// operation leave in the source. Zero, and inert without the augment.
     regulation: u32,
+    /// `ModuleSettings.redstoneBehaviour`: the mode the Redstone Augment makes
+    /// the operation gate honour. ALWAYS (inert) without it.
+    redstone: RedstoneBehaviour,
     /// `FlingerSettings`: the flight settings of a Flinger Module, carried by
     /// every module and read only by that kind.
     flinger: Flinger,
@@ -1182,6 +2466,16 @@ pub struct Module {
     /// starts from next operation. Upstream holds it in the compiled module
     /// (reset on recompile); this port saves it beside the targets.
     dist_next: usize,
+    /// `CompiledCreativeModule.pos`: which saved filter stack the next
+    /// operation starts from. Upstream holds it in the compiled module (a
+    /// field that survives between operations); this port saves it beside
+    /// the filter.
+    creative_next: usize,
+    /// `CompiledVacuumModule.xpBuffered`: XP an XP Vacuum has taken but not
+    /// yet turned into a Bottle o' Enchanting. Upstream holds it in the
+    /// compiled module (lost on recompile); this port saves it so the points
+    /// are never lost on a reload.
+    xp_buffer: u32,
     /// `PlayerSettings`: a Player Module's direction and inventory section,
     /// carried by every module and read only by that kind.
     player_settings: PlayerSettings,
@@ -1203,6 +2497,7 @@ impl Module {
             target: None,
             augments: Augments::default(),
             regulation: 0,
+            redstone: RedstoneBehaviour::Always,
             flinger: Flinger::DEFAULT,
             breaker: Break::default(),
             detector: Detector::DEFAULT,
@@ -1210,6 +2505,8 @@ impl Module {
             targets: Vec::new(),
             distributor: Distributor::DEFAULT,
             dist_next: 0,
+            creative_next: 0,
+            xp_buffer: 0,
             player_settings: PlayerSettings::DEFAULT,
             player_owner: None,
             fluid_settings: FluidSettings::DEFAULT,
@@ -1383,6 +2680,36 @@ impl Module {
         self.dist_next = next;
     }
 
+    /// The Creative Module's round-robin cursor (`CompiledCreativeModule.pos`).
+    #[must_use]
+    pub fn creative_next(&self) -> usize {
+        self.creative_next
+    }
+
+    /// Set the Creative Module's cursor for the next operation.
+    pub fn set_creative_next(&mut self, next: usize) {
+        self.creative_next = next;
+    }
+
+    /// The XP the XP Vacuum has taken but not yet turned into bottles
+    /// (`CompiledVacuumModule.xpBuffered`).
+    #[must_use]
+    pub fn xp_buffer(&self) -> u32 {
+        self.xp_buffer
+    }
+
+    /// The same module carrying `xp` buffered XP points.
+    #[must_use]
+    pub fn with_xp_buffer(mut self, xp: u32) -> Self {
+        self.xp_buffer = xp;
+        self
+    }
+
+    /// Set the buffered XP points (written back beside the module).
+    pub fn set_xp_buffer(&mut self, xp: u32) {
+        self.xp_buffer = xp;
+    }
+
     /// A Player Module's saved settings (`PlayerSettings`); the default
     /// (pull from the main inventory) on every other kind, where they are
     /// inert.
@@ -1449,7 +2776,25 @@ impl Module {
                 0
             }
         });
+        self.sync_round_robin();
         self
+    }
+
+    /// Keep the filter's single-entry test in step with the augment that turns
+    /// it on (`CompiledModule` builds its `Filter` from the augment count).
+    fn sync_round_robin(&mut self) {
+        let on = self.augments.count(&AugmentKind::FilterRoundRobin) > 0;
+        self.filter.set_round_robin(on);
+    }
+
+    /// The same module with `filter` as its filter, keeping the round-robin
+    /// switch its augments set and the saved cursor (a filter edit upstream
+    /// keeps the module's `RR_COUNTER` component).
+    pub fn set_filter(&mut self, filter: Filter) {
+        let counter = self.filter.rr_counter();
+        self.filter = filter;
+        self.filter.set_rr_counter(counter);
+        self.sync_round_robin();
     }
 
     /// The augments in the module's four slots.
@@ -1470,13 +2815,21 @@ impl Module {
     #[must_use]
     pub fn add_augment(&mut self, augment: AugmentKind) -> bool {
         let limit = self.augment_limit(&augment);
-        self.augments.add(augment, limit)
+        let added = self.augments.add(augment, limit);
+        if added {
+            self.sync_round_robin();
+        }
+        added
     }
 
     /// Take one `augment` out; true when the module had one.
     #[must_use]
     pub fn remove_augment(&mut self, augment: &AugmentKind) -> bool {
-        self.augments.remove_one(augment)
+        let removed = self.augments.remove_one(augment);
+        if removed {
+            self.sync_round_robin();
+        }
+        removed
     }
 
     /// The amount a Regulator Augment makes this module leave in the source
@@ -1511,6 +2864,79 @@ impl Module {
         }
     }
 
+    /// The module's saved redstone mode (`ModuleSettings.redstoneBehaviour`),
+    /// carried by every module and honoured by [`Self::check_redstone`].
+    #[must_use]
+    pub fn redstone(&self) -> RedstoneBehaviour {
+        self.redstone
+    }
+
+    /// The same module saving `mode` as its redstone mode.
+    #[must_use]
+    pub fn with_redstone(mut self, mode: RedstoneBehaviour) -> Self {
+        self.redstone = mode;
+        self
+    }
+
+    /// Set the saved redstone mode (the module screen's redstone button).
+    pub fn set_redstone(&mut self, mode: RedstoneBehaviour) {
+        self.redstone = mode;
+    }
+
+    /// `CompiledModule.checkRedstone`: whether this module runs with the
+    /// router's signal in this state. Both Extruders are exempt
+    /// (`CompiledExtruderModule1.checkRedstone` is true): their own extend
+    /// decision reads the mode instead.
+    #[must_use]
+    pub fn check_redstone(&self, powered: bool, pulsed: bool) -> bool {
+        if matches!(self.kind, ModuleKind::Extruder1 | ModuleKind::Extruder2) {
+            return true;
+        }
+        self.redstone.should_run(powered, pulsed)
+    }
+
+    /// `CompiledExtruderModule2.mimic`: whether a Mimic Augment is installed,
+    /// so the template frames this arm places mimic their camouflage's light,
+    /// explosion resistance and hardness.
+    #[must_use]
+    pub fn mimics(&self) -> bool {
+        self.augments.count(&AugmentKind::Mimic) > 0
+    }
+
+    /// `CompiledDropperModule`'s saved `pickupDelay`: ten ticks per Pickup
+    /// Delay Augment, zero without one. The Flinger inherits the dropper's
+    /// compile, so it throws with the same delay.
+    #[must_use]
+    pub fn pickup_delay(&self) -> u32 {
+        self.augments
+            .count(&AugmentKind::PickupDelay)
+            .saturating_mul(TICKS_PER_PICKUP_AUGMENT)
+    }
+
+    /// `CompiledVacuumModule`'s `fastPickup`: whether a Fast Pickup Augment is
+    /// installed, so its box takes items that still carry a pickup delay
+    /// (`!fastPickup && item.hasPickUpDelay()` otherwise skips them).
+    #[must_use]
+    pub fn fast_pickup(&self) -> bool {
+        self.augments.count(&AugmentKind::FastPickup) > 0
+    }
+
+    /// `CompiledVacuumModule`'s `xpMode`: whether an XP Vacuum Augment is
+    /// installed, so the vacuum absorbs experience orbs instead of items
+    /// (`execute` calls `handleXpMode` instead of `handleItemMode`).
+    #[must_use]
+    pub fn xp_vacuum(&self) -> bool {
+        self.augments.count(&AugmentKind::XpVacuum) > 0
+    }
+
+    /// `CompiledExtruderModule1`'s `pushingAugments`: how many Pushing Augments
+    /// the module holds, summed over its slots (`getAugmentCount`). Each adds
+    /// [`PUSH_PER_AUGMENT`] to the shove [`push_velocity`] computes.
+    #[must_use]
+    pub fn pushing_augments(&self) -> u32 {
+        self.augments.count(&AugmentKind::Pushing)
+    }
+
     /// The reach this module works at now —
     /// `max(1, min(hardMax, base + range_up − range_down))` for a ranged module
     /// (`IRangedModule.getCurrentRange`), `None` for one that is not ranged.
@@ -1523,6 +2949,7 @@ impl Module {
             ModuleKind::SenderMk2 | ModuleKind::Distributor => Some(sender2_range(boost)),
             ModuleKind::EnergyDistributor => Some(energy_distributor_range(boost)),
             ModuleKind::FluidMk2 => Some(fluid2_range(boost)),
+            ModuleKind::Activator => Some(activator_range(boost)),
             ModuleKind::Vacuum => Some(vacuum_range(boost)),
             ModuleKind::Extruder1 => Some(extruder_range(boost)),
             ModuleKind::Extruder2 => Some(extruder2_range(boost)),
@@ -1536,6 +2963,7 @@ impl Module {
             | ModuleKind::Player
             | ModuleKind::EnergyOutput
             | ModuleKind::Fluid
+            | ModuleKind::Creative
             | ModuleKind::Registered(_) => None,
         }
     }
@@ -1628,12 +3056,26 @@ pub fn parse_pos(text: &str) -> Option<Pos> {
 /// A stack in the buffer or in a container slot: its item, its count and the
 /// component key that makes two stacks of one item different resources (a named
 /// or enchanted diamond is not a plain one).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Stack {
     pub item: String,
     pub count: u32,
     pub extra: String,
+    /// The values an Inspection Filter reads from this stack, measured by the
+    /// glue from the real item stack. A cache, not identity: [`Self::same_resource`]
+    /// and equality ignore it.
+    pub inspection: InspectionValues,
 }
+
+// The inspection values are a measurement of the stack, like a tag filter's
+// resolved members: two stacks are equal by item, count and component key.
+impl PartialEq for Stack {
+    fn eq(&self, other: &Self) -> bool {
+        self.item == other.item && self.count == other.count && self.extra == other.extra
+    }
+}
+
+impl Eq for Stack {}
 
 impl Stack {
     /// A plain stack of `item` at `count`, with no components.
@@ -1643,7 +3085,15 @@ impl Stack {
             item: item.to_string(),
             count,
             extra: String::new(),
+            inspection: InspectionValues::default(),
         }
+    }
+
+    /// The same stack carrying its measured inspection values.
+    #[must_use]
+    pub fn with_inspection(mut self, inspection: InspectionValues) -> Self {
+        self.inspection = inspection;
+        self
     }
 
     /// Whether both stacks are the same resource: same item and same components.
@@ -1655,14 +3105,28 @@ impl Stack {
 
 /// One readable slot of a container: its number, stack and whether the side may
 /// take from it (`native_container_slots`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Slot {
     pub slot: usize,
     pub item: String,
     pub count: u32,
     /// The component key, as [`Stack::extra`].
     pub extra: String,
+    /// The values an Inspection Filter reads, as [`Stack::inspection`].
+    pub inspection: InspectionValues,
 }
+
+// As `Stack`: the inspection values are a measurement, not part of the slot.
+impl PartialEq for Slot {
+    fn eq(&self, other: &Self) -> bool {
+        self.slot == other.slot
+            && self.item == other.item
+            && self.count == other.count
+            && self.extra == other.extra
+    }
+}
+
+impl Eq for Slot {}
 
 impl Slot {
     pub fn new(slot: usize, item: &str, count: u32) -> Self {
@@ -1671,6 +3135,7 @@ impl Slot {
             item: item.to_string(),
             count,
             extra: String::new(),
+            inspection: InspectionValues::default(),
         }
     }
 
@@ -1678,6 +3143,13 @@ impl Slot {
     #[must_use]
     pub fn with_extra(mut self, extra: &str) -> Self {
         self.extra = extra.to_string();
+        self
+    }
+
+    /// The same slot carrying its measured inspection values.
+    #[must_use]
+    pub fn with_inspection(mut self, inspection: InspectionValues) -> Self {
+        self.inspection = inspection;
         self
     }
 
@@ -2214,6 +3686,27 @@ pub enum AugmentKind {
     /// `modularrouters:regulator_augment`: make the saved regulation amount count,
     /// so a pull leaves that many of the item in the source.
     Regulator,
+    /// `modularrouters:filter_round_robin_augment`: test one filter entry at a
+    /// time, advancing to the next after each successful operation.
+    FilterRoundRobin,
+    /// `modularrouters:redstone_augment`: make the module's saved redstone mode
+    /// gate its operations.
+    Redstone,
+    /// `modularrouters:mimic_augment`: an Extruder Mk2's frames mimic their
+    /// camouflage's light, explosion resistance and hardness.
+    Mimic,
+    /// `modularrouters:pickup_delay_augment`: a Dropper or Flinger throw waits
+    /// ten ticks per augment before it can be collected.
+    PickupDelay,
+    /// `modularrouters:fast_pickup_augment`: a Vacuum Module takes dropped
+    /// items that still carry a pickup delay.
+    FastPickup,
+    /// `modularrouters:xp_vacuum_augment`: a Vacuum Module absorbs experience
+    /// orbs instead of items and turns them into Bottles o' Enchanting.
+    XpVacuum,
+    /// `modularrouters:pushing_augment`: an Extruder shoves entities out of the
+    /// cell it places into, harder per augment.
+    Pushing,
     /// An augment this port does not run, carried by its id.
     Registered(String),
 }
@@ -2223,8 +3716,15 @@ impl AugmentKind {
     pub const RANGE_DOWN: &'static str = "modularrouters:range_down_augment";
     pub const STACK: &'static str = "modularrouters:stack_augment";
     pub const REGULATOR: &'static str = "modularrouters:regulator_augment";
+    pub const FILTER_ROUND_ROBIN: &'static str = "modularrouters:filter_round_robin_augment";
+    pub const REDSTONE: &'static str = "modularrouters:redstone_augment";
+    pub const MIMIC: &'static str = "modularrouters:mimic_augment";
+    pub const PICKUP_DELAY: &'static str = "modularrouters:pickup_delay_augment";
+    pub const FAST_PICKUP: &'static str = "modularrouters:fast_pickup_augment";
+    pub const XP_VACUUM: &'static str = "modularrouters:xp_vacuum_augment";
+    pub const PUSHING: &'static str = "modularrouters:pushing_augment";
 
-    /// The kind an item id names: one of the four augments this port runs, or a
+    /// The kind an item id names: one of the augments this port runs, or a
     /// registered kind that keeps the id unchanged.
     #[must_use]
     pub fn of(item: &str) -> Self {
@@ -2233,6 +3733,13 @@ impl AugmentKind {
             Self::RANGE_DOWN => AugmentKind::RangeDown,
             Self::STACK => AugmentKind::Stack,
             Self::REGULATOR => AugmentKind::Regulator,
+            Self::FILTER_ROUND_ROBIN => AugmentKind::FilterRoundRobin,
+            Self::REDSTONE => AugmentKind::Redstone,
+            Self::MIMIC => AugmentKind::Mimic,
+            Self::PICKUP_DELAY => AugmentKind::PickupDelay,
+            Self::FAST_PICKUP => AugmentKind::FastPickup,
+            Self::XP_VACUUM => AugmentKind::XpVacuum,
+            Self::PUSHING => AugmentKind::Pushing,
             other => AugmentKind::Registered(other.to_string()),
         }
     }
@@ -2245,6 +3752,13 @@ impl AugmentKind {
             "range_down" => Some(AugmentKind::RangeDown),
             "stack" => Some(AugmentKind::Stack),
             "regulator" => Some(AugmentKind::Regulator),
+            "filter_round_robin" => Some(AugmentKind::FilterRoundRobin),
+            "redstone" => Some(AugmentKind::Redstone),
+            "mimic" => Some(AugmentKind::Mimic),
+            "pickup_delay" => Some(AugmentKind::PickupDelay),
+            "fast_pickup" => Some(AugmentKind::FastPickup),
+            "xp_vacuum" => Some(AugmentKind::XpVacuum),
+            "pushing" => Some(AugmentKind::Pushing),
             _ => None,
         }
     }
@@ -2258,6 +3772,13 @@ impl AugmentKind {
                 | AugmentKind::RangeDown
                 | AugmentKind::Stack
                 | AugmentKind::Regulator
+                | AugmentKind::FilterRoundRobin
+                | AugmentKind::Redstone
+                | AugmentKind::Mimic
+                | AugmentKind::PickupDelay
+                | AugmentKind::FastPickup
+                | AugmentKind::XpVacuum
+                | AugmentKind::Pushing
         )
     }
 
@@ -2269,6 +3790,13 @@ impl AugmentKind {
             AugmentKind::RangeDown => Self::RANGE_DOWN,
             AugmentKind::Stack => Self::STACK,
             AugmentKind::Regulator => Self::REGULATOR,
+            AugmentKind::FilterRoundRobin => Self::FILTER_ROUND_ROBIN,
+            AugmentKind::Redstone => Self::REDSTONE,
+            AugmentKind::Mimic => Self::MIMIC,
+            AugmentKind::PickupDelay => Self::PICKUP_DELAY,
+            AugmentKind::FastPickup => Self::FAST_PICKUP,
+            AugmentKind::XpVacuum => Self::XP_VACUUM,
+            AugmentKind::Pushing => Self::PUSHING,
             AugmentKind::Registered(item) => item,
         }
     }
@@ -2281,6 +3809,13 @@ impl AugmentKind {
             AugmentKind::RangeDown => "range_down",
             AugmentKind::Stack => "stack",
             AugmentKind::Regulator => "regulator",
+            AugmentKind::FilterRoundRobin => "filter_round_robin",
+            AugmentKind::Redstone => "redstone",
+            AugmentKind::Mimic => "mimic",
+            AugmentKind::PickupDelay => "pickup_delay",
+            AugmentKind::FastPickup => "fast_pickup",
+            AugmentKind::XpVacuum => "xp_vacuum",
+            AugmentKind::Pushing => "pushing",
             AugmentKind::Registered(item) => item,
         }
     }
@@ -2478,6 +4013,52 @@ pub fn fluid2_range(boost: i32) -> i32 {
     (FLUID2_BASE_RANGE + boost).clamp(1, FLUID2_MAX_RANGE)
 }
 
+/// An Activator Module's reach: `max(1, min(10, 5 + range_up − range_down))`
+/// (`IRangedModule.getCurrentRange` with its `getBaseRange`/`getHardMaxRange`).
+pub fn activator_range(boost: i32) -> i32 {
+    (ACTIVATOR_BASE_RANGE + boost).clamp(1, ACTIVATOR_MAX_RANGE)
+}
+
+/// The block an Activator aims at (`CompiledActivatorModule.doRayTrace`,
+/// LEVEL look): stepping along `face` from the router, the first position
+/// where `solid` holds, at most `range` blocks out. `solid` is the glue's
+/// "the block there has a shape" answer (upstream skips empty blocks and
+/// empty shapes); `None` is the ray's miss, and the item is used in the air.
+#[must_use]
+pub fn activator_target(
+    router: Pos,
+    face: Face,
+    range: i32,
+    solid: &dyn Fn(Pos) -> bool,
+) -> Option<Pos> {
+    let mut pos = router;
+    for _ in 0..range.max(0) {
+        pos = step(pos, face);
+        if solid(pos) {
+            return Some(pos);
+        }
+    }
+    None
+}
+
+/// Whether an Activator operation may run at all
+/// (`CompiledActivatorModule.execute`'s gates): a buffer item in the
+/// `activator_blacklist` tag never runs; a non-empty buffer must pass the
+/// filter; an empty buffer (the empty-hand click upstream allows) runs only
+/// under an empty or blacklist filter, never a whitelist with entries.
+#[must_use]
+pub fn activator_accepts(filter: &Filter, buffer: Option<&Stack>, blacklisted: bool) -> bool {
+    if blacklisted {
+        return false;
+    }
+    match buffer {
+        Some(stack) => filter.accepts_with(&stack.item, &stack.inspection),
+        // Refused only by a whitelist with entries: an empty filter (which
+        // an empty whitelist is) and every blacklist let the empty hand run.
+        None => !filter.whitelist() || filter.is_empty(),
+    }
+}
+
 /// A Puller Mk2's reach: `max(1, min(24, 12 + range_up − range_down))`
 /// (`IRangedModule.getCurrentRange` with `puller2BaseRange`/`puller2MaxRange`).
 pub fn puller_range(boost: i32) -> i32 {
@@ -2576,12 +4157,17 @@ pub fn extruder2_template(
     out
 }
 
-/// `CompiledExtruderModule1.shouldExtend` for the default
-/// `RedstoneBehaviour.ALWAYS`: put blocks out while the router reads a signal,
-/// withdraw them while it does not. The other modes (HIGH/LOW/PULSE) are the
-/// module screen's, which this port stands in for (gap 4/6).
-pub fn extruder_should_extend(power: i32) -> bool {
-    power > 0
+/// `CompiledExtruderModule1.shouldExtend`, switched on the module's saved
+/// redstone mode: ALWAYS puts blocks out while the router reads a signal, HIGH
+/// only at a full 15, LOW only with none, and NEVER/PULSE never extend (they
+/// still withdraw an extended arm).
+pub fn extruder_should_extend(power: i32, behaviour: RedstoneBehaviour) -> bool {
+    match behaviour {
+        RedstoneBehaviour::Always => power > 0,
+        RedstoneBehaviour::High => power == 15,
+        RedstoneBehaviour::Low => power == 0,
+        RedstoneBehaviour::Never | RedstoneBehaviour::Pulse => false,
+    }
 }
 
 /// `router.getBlockPos().relative(dir, distance + 1)`: the next block the arm
@@ -2593,6 +4179,63 @@ pub fn extruder_place_offset(distance: i32) -> i32 {
 /// `router.getBlockPos().relative(dir, distance)`: the block the arm withdraws.
 pub fn extruder_break_offset(distance: i32) -> i32 {
     distance
+}
+
+/// `CamouflageableBlock.getLightEmission` on a template frame: while the frame
+/// is extended-mimicking it emits its camouflage's light, and none otherwise.
+#[must_use]
+pub fn mimicked_light(extended: bool, camouflage: u8) -> u8 {
+    if extended { camouflage } else { 0 }
+}
+
+/// `CamouflageableBlock.getExplosionResistance`: the camouflage block's
+/// resistance while extended-mimicking; `None` leaves the frame its own.
+#[must_use]
+pub fn mimicked_explosion_resistance(extended: bool, camouflage: f32) -> Option<f32> {
+    extended.then_some(camouflage)
+}
+
+/// The break speed that gives a template frame its camouflage's destroy
+/// progress (`CamouflageableBlock.getDestroyProgress`): progress is
+/// `speed / (hardness * harvest divisor)`, so the frame's speed scales by its
+/// own hardness over the camouflage's, and by the frame's divisor (30: it
+/// requires no tool) over the camouflage's - 30, or **100** when the held tool
+/// cannot harvest it (`penalty`). A camouflage that cannot be broken answers 0
+/// (the frame never breaks) and an instant one the largest speed (it breaks in
+/// one hit).
+#[must_use]
+pub fn mimicked_break_speed(
+    speed: f32,
+    frame_hardness: f32,
+    camouflage_hardness: f32,
+    penalty: bool,
+) -> f32 {
+    let divisor = if penalty { 100.0 / 30.0 } else { 1.0 };
+    if camouflage_hardness < 0.0 {
+        0.0
+    } else if camouflage_hardness == 0.0 {
+        f32::MAX
+    } else {
+        speed * frame_hardness / camouflage_hardness / divisor
+    }
+}
+
+/// The blockstate string a template frame's saved `CamouflageName` names:
+/// `Name` alone, or with its properties in name order inside brackets, the
+/// form `/setblock` takes back.
+#[must_use]
+pub fn camouflage_state(name: &str, properties: &[(String, String)]) -> String {
+    if properties.is_empty() {
+        return name.to_string();
+    }
+    let mut properties = properties.to_vec();
+    properties.sort();
+    let inner = properties
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{name}[{inner}]")
 }
 
 /// Whether `target` is within `range` blocks of `from`, as
@@ -2668,7 +4311,7 @@ pub fn pick_pull(
     let leaves_enough = |wanted: &Stack| total(wanted).saturating_sub(items) >= keep;
     let wanted = match buffer {
         // A router whose buffer holds an item the filter refuses pulls nothing.
-        Some(stack) if !filter.accepts(&stack.item) => return None,
+        Some(stack) if !filter.accepts_with(&stack.item, &stack.inspection) => return None,
         Some(stack) => {
             let stack = stack.clone();
             // A buffer stack the regulation would starve also stops the operation
@@ -2683,13 +4326,14 @@ pub fn pick_pull(
             // upstream skips a stack at the floor and tries the next slot.
             let mut found = None;
             for slot in slots {
-                if !filter.accepts(&slot.item) {
+                if !filter.accepts_with(&slot.item, &slot.inspection) {
                     continue;
                 }
                 let candidate = Stack {
                     item: slot.item.clone(),
                     count: 0,
                     extra: slot.extra.clone(),
+                    inspection: slot.inspection,
                 };
                 if leaves_enough(&candidate) {
                     found = Some(candidate);
@@ -2720,6 +4364,7 @@ pub fn buffer_after_pull(buffer: Option<&Stack>, taken: &Stack, count: u32) -> S
         item: taken.item.clone(),
         count,
         extra: taken.extra.clone(),
+        inspection: taken.inspection,
     }
 }
 
@@ -2727,7 +4372,7 @@ pub fn buffer_after_pull(buffer: Option<&Stack>, taken: &Stack, count: u32) -> S
 /// than the buffer holds or `items`. None when the filter refuses the buffer.
 pub fn pick_send(buffer: Option<&Stack>, filter: &Filter, items: u32) -> Option<(String, u32)> {
     let stack = buffer?;
-    if items == 0 || stack.count == 0 || !filter.accepts(&stack.item) {
+    if items == 0 || stack.count == 0 || !filter.accepts_with(&stack.item, &stack.inspection) {
         return None;
     }
     Some((stack.item.clone(), items.min(stack.count)))
@@ -2811,7 +4456,7 @@ pub fn plan_player_insert(
 /// installed.
 pub fn pick_void(buffer: Option<&Stack>, filter: &Filter, items: u32, keep: u32) -> Option<u32> {
     let stack = buffer?;
-    if items == 0 || stack.count == 0 || !filter.accepts(&stack.item) {
+    if items == 0 || stack.count == 0 || !filter.accepts_with(&stack.item, &stack.inspection) {
         return None;
     }
     let to_void = items.min(stack.count.saturating_sub(keep));
@@ -2850,10 +4495,69 @@ pub fn pick_drop(buffer: Option<&Stack>, filter: &Filter, items: u32, keep: u32)
 #[must_use]
 pub fn pick_place(buffer: Option<&Stack>, filter: &Filter, keep: u32) -> Option<u32> {
     let stack = buffer?;
-    if stack.count == 0 || !filter.accepts(&stack.item) || stack.count <= keep {
+    if stack.count == 0
+        || !filter.accepts_with(&stack.item, &stack.inspection)
+        || stack.count <= keep
+    {
         return None;
     }
     Some(1)
+}
+
+/// What one Creative Module operation inserts: the filter entry it came from,
+/// the stack it mints and the cursor the next operation starts at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreativePick {
+    pub index: usize,
+    pub item: String,
+    pub count: u32,
+    pub next: usize,
+}
+
+/// One Creative Module operation (`CompiledCreativeModule.execute`): walk the
+/// filter's saved stacks from `cursor`, offering `items` of each, and stop at
+/// the first entry the buffer takes anything of.
+///
+/// Upstream copies an entry `withCount(getItemsPerTick(router))` and inserts it
+/// into the buffer; it returns as soon as the insert left a remainder smaller
+/// than the offer (something went in, even one), and otherwise goes on to the
+/// next entry, wrapping, for at most one full pass. An entry that inserts
+/// nothing leaves the cursor where it was; the one that inserts moves it past
+/// itself. `max_stack` is the item's own stack limit, so a tool entry inserts
+/// one even when the operation offers more.
+#[must_use]
+pub fn pick_creative(
+    stacks: &[FilterEntry],
+    cursor: usize,
+    items: u32,
+    buffer: Option<&Stack>,
+    max_stack: impl Fn(&str) -> u32,
+) -> Option<CreativePick> {
+    if stacks.is_empty() || items == 0 {
+        return None;
+    }
+    let mut pos = cursor % stacks.len();
+    for _ in 0..stacks.len() {
+        let entry = &stacks[pos];
+        let room = match buffer {
+            Some(held) if held.item == entry.item && held.extra.is_empty() => {
+                max_stack(&entry.item).saturating_sub(held.count)
+            }
+            Some(_) => 0,
+            None => max_stack(&entry.item),
+        };
+        let count = items.min(room);
+        pos = (pos + 1) % stacks.len();
+        if count > 0 {
+            return Some(CreativePick {
+                index: (pos + stacks.len() - 1) % stacks.len(),
+                item: entry.item.clone(),
+                count,
+                next: pos,
+            });
+        }
+    }
+    None
 }
 
 /// The harvest tier of a Breaker's saved tool (`BlockUtil.tryBreakBlock`'s
@@ -2916,7 +4620,7 @@ pub fn break_decision(
             }
             let passing: Vec<Stack> = drops
                 .iter()
-                .filter(|drop| filter.accepts(&drop.item))
+                .filter(|drop| filter.accepts_with(&drop.item, &drop.inspection))
                 .cloned()
                 .collect();
             (!passing.is_empty()).then_some(passing)
@@ -3053,9 +4757,8 @@ pub fn fling_velocity(
 /// item entity holds, and whether it still carries a pickup delay.
 ///
 /// `CompiledVacuumModule.handleItemMode` skips `!item.isAlive()` and
-/// `(!fastPickup && item.hasPickUpDelay())`; the Fast Pickup Augment is a later
-/// gap, so a delayed item is skipped here too — a fresh drop is not collected in
-/// its first half-second.
+/// `(!fastPickup && item.hasPickUpDelay())`; [`PickupDelayRule`] is the
+/// `fastPickup` half the Fast Pickup Augment sets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dropped {
     pub stack: Stack,
@@ -3156,6 +4859,17 @@ pub fn vacuum_box(centre: Pos, range: i32) -> ([f64; 3], [f64; 3]) {
 /// most this many searches instead of one per drop in the pile.
 pub const VACUUM_CANDIDATE_LIMIT: usize = 64;
 
+/// What a Vacuum operation does with a dropped item that still carries a pickup
+/// delay: the plain module skips it (`!fastPickup && item.hasPickUpDelay()`), a
+/// module with the Fast Pickup Augment takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickupDelayRule {
+    /// Skip a delayed item (no Fast Pickup Augment).
+    Enforce,
+    /// Take it anyway (the Fast Pickup Augment).
+    Ignore,
+}
+
 /// One Vacuum operation in progress (`CompiledVacuumModule.handleItemMode`), fed
 /// the dropped items one candidate at a time.
 ///
@@ -3168,8 +4882,9 @@ pub const VACUUM_CANDIDATE_LIMIT: usize = 64;
 /// wants one, so a filled pickup budget or a pile past [`VACUUM_CANDIDATE_LIMIT`]
 /// ends the loop rather than the list's length.
 ///
-/// Three tests decide a candidate, in upstream's order: it carries no pickup
-/// delay, it is **the buffer's own resource** while the buffer holds anything
+/// Three tests decide a candidate, in upstream's order: its pickup delay is
+/// spent or the module's Fast Pickup Augment ignores it ([`PickupDelayRule`]), it
+/// is **the buffer's own resource** while the buffer holds anything
 /// (`ItemStack.isSameItemSameComponents` — so a non-empty buffer collects only its
 /// own item and components, not "the first acceptable entity"), and the module's
 /// filter accepts it. The room is `min(max_stack, keep) − buffered`, where `keep`
@@ -3187,6 +4902,8 @@ pub struct VacuumOp {
     next: usize,
     /// `Module::regulation_amount`: zero without the Regulator Augment.
     keep: u32,
+    /// `fastPickup`: whether a delayed item is a candidate.
+    delays: PickupDelayRule,
 }
 
 impl VacuumOp {
@@ -3205,6 +4922,7 @@ impl VacuumOp {
         keep: u32,
         items: u32,
         max_stack: u32,
+        delays: PickupDelayRule,
     ) -> Option<Self> {
         if items == 0 {
             return None;
@@ -3213,7 +4931,7 @@ impl VacuumOp {
             Some(held) => {
                 // A non-empty buffer collects only its own resource, so a filter
                 // that refuses the buffer's item leaves nothing to collect.
-                if !filter.accepts(&held.item) {
+                if !filter.accepts_with(&held.item, &held.inspection) {
                     return None;
                 }
                 // `isBufferFull()` and `spaceInRouter`: the amount, where a
@@ -3240,6 +4958,7 @@ impl VacuumOp {
             inspect_left: VACUUM_CANDIDATE_LIMIT,
             next: 0,
             keep,
+            delays,
         })
     }
 
@@ -3275,7 +4994,10 @@ impl VacuumOp {
         filter: &Filter,
         max_stack: u32,
     ) -> Option<u32> {
-        if !self.wants() || dropped.delayed || dropped.stack.count == 0 {
+        if !self.wants()
+            || dropped.stack.count == 0
+            || (dropped.delayed && self.delays == PickupDelayRule::Enforce)
+        {
             return None;
         }
         // The buffer's item is the operation's subject: `bufferStack.isEmpty() ||
@@ -3285,7 +5007,7 @@ impl VacuumOp {
         {
             return None;
         }
-        if !filter.accepts(&dropped.stack.item) {
+        if !filter.accepts_with(&dropped.stack.item, &dropped.stack.inspection) {
             return None;
         }
         let cap = max_stack.max(1);
@@ -3331,6 +5053,192 @@ pub fn buffer_after_send(buffer: &Stack, sent: u32) -> Option<Stack> {
         count: left,
         ..buffer.clone()
     })
+}
+
+/// One experience orb a Vacuum Module can see, as its tick reads it
+/// (`ExperienceOrb`): the points one orb of it is worth (`getValue`) and how
+/// many orbs it stands for (`count`, the orbs merged into it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct XpOrb {
+    pub value: i32,
+    pub count: u32,
+}
+
+/// What one XP Vacuum operation does: the orb counts it took (by index, in the
+/// order the tick read them), the bottles it put into the buffer (and the ones
+/// the buffer had no room for, which upstream drops into the world), the buffer
+/// afterwards and the XP left buffered for the next operation.
+///
+/// An empty `takes` is no operation at all: upstream's `execute` answers false
+/// and the router stays inactive.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct XpVacuum {
+    /// `(candidate index, orb counts taken)`, in the order they were taken.
+    pub takes: Vec<(usize, u32)>,
+    /// Bottles inserted into the buffer by this operation.
+    pub bottles: u32,
+    /// Bottles the buffer had no room for (`insertBuffer`'s excess), dropped
+    /// into the world by the tick.
+    pub dropped: u32,
+    /// The buffer after the operation, or `None` when it stays empty.
+    pub buffer: Option<Stack>,
+    /// `xpBuffered` after the operation: XP taken but not yet a whole bottle.
+    pub buffered: u32,
+    /// XP points the operation took (`initialSpaceForXp - spaceForXp`).
+    pub xp_taken: u32,
+}
+
+impl XpVacuum {
+    /// Whether the operation took XP (`execute`'s return,
+    /// `initialSpaceForXp - spaceForXp > 0`).
+    #[must_use]
+    pub fn worked(&self) -> bool {
+        self.xp_taken > 0
+    }
+
+    /// How many orb counts the operation takes out of the candidate at `index`.
+    #[must_use]
+    pub fn taken(&self, index: usize) -> u32 {
+        self.takes
+            .iter()
+            .find(|(candidate, _)| *candidate == index)
+            .map_or(0, |(_, count)| *count)
+    }
+}
+
+/// One XP Vacuum operation in progress (`CompiledVacuumModule.handleXpMode`),
+/// fed the experience orbs one at a time.
+///
+/// The XP Vacuum Augment switches the Vacuum from items to experience orbs:
+/// each orb's `value` is added to a buffer of XP points, and every whole
+/// `ratio` points become one Bottle o' Enchanting in the router's buffer
+/// (`XPCollection.XPCollectionType.BOTTLE_O_ENCHANTING` is 7 points). Upstream
+/// keeps the remainder in the compiled module's `xpBuffered`; this port passes
+/// it in from the module's save and hands it back in [`XpVacuum::buffered`], so
+/// a reload does not lose it.
+///
+/// The buffer is the operation's first question, exactly as in the item mode:
+/// [`XpVacuumOp::start`] answers `None` when the buffer is full, holds another
+/// item, or the module moves nothing, and the tick then reads no orb at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XpVacuumOp {
+    plan: XpVacuum,
+    /// The bottle stack the buffer held at the start (its components travel
+    /// with the bottles that join it).
+    held: Option<Stack>,
+    /// The buffer's bottle count after what the operation has inserted.
+    buffer_count: u32,
+    /// `spaceForXp`, in XP points: the buffer's room for more bottles.
+    space: i64,
+    /// XP points per collected bottle.
+    ratio: u32,
+    max_stack: u32,
+    /// `getItemsPerTick`: orb counts one orb of a candidate may spend.
+    items: u32,
+}
+
+impl XpVacuumOp {
+    /// The operation's start, or `None` when it can take nothing: a full
+    /// buffer, a buffer holding an item that is not the collected bottle, a
+    /// zero budget, or a zero ratio.
+    ///
+    /// `buffered` is the XP saved from earlier operations and `max_stack` the
+    /// buffer item's stack limit (the bottle's 64 when the buffer is empty).
+    #[must_use]
+    pub fn start(
+        buffer: Option<&Stack>,
+        items: u32,
+        buffered: u32,
+        ratio: u32,
+        max_stack: u32,
+    ) -> Option<Self> {
+        if items == 0 || ratio == 0 {
+            return None;
+        }
+        if let Some(held) = buffer
+            && held.item != EXPERIENCE_BOTTLE
+        {
+            return None;
+        }
+        let max_stack = max_stack.max(1);
+        let count = buffer.map_or(0, |held| held.count);
+        if count >= max_stack {
+            return None;
+        }
+        let space = i64::from(max_stack - count) * i64::from(ratio);
+        Some(Self {
+            plan: XpVacuum {
+                buffered,
+                ..XpVacuum::default()
+            },
+            held: buffer.cloned(),
+            buffer_count: count,
+            space,
+            ratio,
+            max_stack,
+            items,
+        })
+    }
+
+    /// Offer the orb at `index`: how many orb counts the operation takes
+    /// (zero is a refusal), with the XP buffer and the bottle buffer updated
+    /// as if they had been taken. The caller removes or shortens the orb and
+    /// credits the buffer for the answer.
+    pub fn offer(&mut self, index: usize, orb: &XpOrb) -> Option<u32> {
+        if orb.count == 0 {
+            return None;
+        }
+        // `orb.getValue() <= spaceForXp` is upstream's test: a value a save
+        // holds below zero is read as zero (a player cannot make one) so the
+        // XP buffer never runs backwards.
+        let value = i64::from(orb.value.max(0));
+        let mut rate = self.items;
+        let mut left = orb.count;
+        let mut taken = 0;
+        while value <= self.space && rate > 0 && left > 0 {
+            let points = u32::try_from(value).unwrap_or(u32::MAX);
+            self.plan.buffered = self.plan.buffered.saturating_add(points);
+            if self.plan.buffered > self.ratio {
+                let whole = self.plan.buffered / self.ratio;
+                let room = self.max_stack - self.buffer_count;
+                let inserted = whole.min(room);
+                self.buffer_count += inserted;
+                self.plan.bottles += inserted;
+                // `xpBuffered -= stack.getCount() * xpRatio`: the whole bottles
+                // leave the XP buffer, whether they fit or are dropped.
+                self.plan.dropped += whole - inserted;
+                self.plan.buffered -= whole * self.ratio;
+            }
+            self.space -= value;
+            self.plan.xp_taken = self.plan.xp_taken.saturating_add(points);
+            taken += 1;
+            left -= 1;
+            rate -= 1;
+        }
+        if taken == 0 {
+            return None;
+        }
+        if let Some(at) = self.plan.takes.iter().position(|(i, _)| *i == index) {
+            self.plan.takes[at].1 += taken;
+        } else {
+            self.plan.takes.push((index, taken));
+        }
+        Some(taken)
+    }
+
+    /// The operation's plan: what it took, the buffer afterwards and the XP
+    /// left for the next operation.
+    #[must_use]
+    pub fn finish(self) -> XpVacuum {
+        let mut plan = self.plan;
+        if let Some(mut kept) = self.held {
+            kept.count = self.buffer_count;
+            plan.buffer = Some(kept);
+        } else if self.buffer_count > 0 {
+            plan.buffer = Some(Stack::of(EXPERIENCE_BOTTLE, self.buffer_count));
+        }
+        plan
+    }
 }
 
 #[cfg(test)]
@@ -3489,7 +5397,7 @@ mod tests {
             .collect();
         let filter = Filter::new(true, items);
         assert_eq!(
-            filter.items().len(),
+            filter.entries().len(),
             MAX_FILTER_ITEMS,
             "an unbounded list is rebuilt on every edit and scanned on every router tick"
         );
@@ -3510,6 +5418,187 @@ mod tests {
     }
 
     #[test]
+    fn a_round_robin_filter_tests_one_entry_at_a_time_and_cycles() {
+        // `Filter.test` with the Filter Round Robin Augment installed: only
+        // `matchers.get(rrCounter)` is tested, and `cycleRoundRobin` advances
+        // the saved counter after each successful operation, wrapping at the
+        // entry count (`Filter.java:90-118`).
+        let mut filter = Filter::stacks(
+            true,
+            vec![
+                FilterEntry::new("minecraft:stone", 1),
+                FilterEntry::new("minecraft:dirt", 1),
+            ],
+        )
+        .with_round_robin(true);
+        assert!(filter.round_robin());
+        assert_eq!(filter.rr_counter(), 0);
+        assert!(filter.accepts("minecraft:stone"));
+        assert!(
+            !filter.accepts("minecraft:dirt"),
+            "only the current entry is tested"
+        );
+        assert_eq!(filter.cycle_round_robin(), Some(1));
+        assert!(!filter.accepts("minecraft:stone"));
+        assert!(filter.accepts("minecraft:dirt"));
+        assert_eq!(filter.cycle_round_robin(), Some(0), "the counter wraps");
+        // A blacklist inverts each single entry, as the whole-list test does.
+        let mut blacklist =
+            Filter::new(false, vec!["minecraft:stone".to_string()]).with_round_robin(true);
+        assert!(!blacklist.accepts("minecraft:stone"));
+        assert!(blacklist.accepts("minecraft:dirt"));
+        assert_eq!(blacklist.cycle_round_robin(), Some(0));
+        // The counter a save names is normalised to the list it indexes.
+        let mut saved = Filter::new(
+            true,
+            vec!["minecraft:stone".into(), "minecraft:dirt".into()],
+        )
+        .with_round_robin(true);
+        saved.set_rr_counter(5);
+        assert_eq!(saved.rr_counter(), 1);
+        // An empty filter falls back to the ordinary test: a whitelist takes
+        // nothing, a blacklist takes everything, and nothing cycles.
+        let mut empty = Filter::new(true, Vec::new()).with_round_robin(true);
+        assert!(!empty.accepts("minecraft:stone"));
+        assert_eq!(empty.cycle_round_robin(), Some(0));
+        assert!(
+            Filter::any()
+                .with_round_robin(true)
+                .accepts("minecraft:stone")
+        );
+        // Without the augment the whole list is tested and nothing cycles.
+        let mut plain = Filter::new(true, vec!["minecraft:stone".to_string()]);
+        assert!(!plain.round_robin());
+        assert_eq!(plain.cycle_round_robin(), None);
+        assert_eq!(plain.next_round_robin(), None);
+    }
+
+    #[test]
+    fn a_filter_entry_keeps_the_count_it_was_saved_with() {
+        // The Creative Module stores its filter as raw stacks (upstream
+        // `shouldStoreRawFilterItems`): a ghost slot keeps the count the player
+        // set, and `Filter::new` is the id-only list with one of each.
+        let filter = Filter::stacks(
+            true,
+            vec![
+                FilterEntry::new("minecraft:stone", 3),
+                FilterEntry::new("minecraft:dirt", 5),
+            ],
+        );
+        assert_eq!(filter.entries().len(), 2);
+        assert_eq!(filter.entries()[0].count, 3);
+        assert_eq!(filter.entries()[1].count, 5);
+        // The count is not what the filter tests: the id is.
+        assert!(filter.accepts("minecraft:stone"));
+        assert!(filter.accepts("minecraft:dirt"));
+        assert!(!filter.accepts("minecraft:gravel"));
+        // The id-only constructor is one of each.
+        assert_eq!(
+            Filter::new(true, vec!["minecraft:stone".into()]).entries()[0].count,
+            1
+        );
+        // A zero-count entry is an empty stack: not an entry at all.
+        assert!(Filter::stacks(true, vec![FilterEntry::new("minecraft:stone", 0)]).is_empty());
+        // The list is capped like the id-only one.
+        let many: Vec<FilterEntry> = (0..MAX_FILTER_ITEMS + 4)
+            .map(|n| FilterEntry::new(&format!("minecraft:item_{n}"), 2))
+            .collect();
+        assert_eq!(
+            Filter::stacks(false, many).entries().len(),
+            MAX_FILTER_ITEMS
+        );
+    }
+
+    #[test]
+    fn a_filter_text_splits_an_optional_trailing_count() {
+        assert_eq!(split_count("minecraft:stone"), ("minecraft:stone", 1));
+        assert_eq!(split_count("minecraft:stone x3"), ("minecraft:stone", 3));
+        // Only an `x<digits>` tail is a count; anything else stays in the id.
+        assert_eq!(split_count("minecraft:stone xx"), ("minecraft:stone xx", 1));
+        assert_eq!(split_count("minecraft:stone 3"), ("minecraft:stone 3", 1));
+        // A count of zero is an empty stack; the smallest stack is one.
+        assert_eq!(split_count("minecraft:stone x0"), ("minecraft:stone", 1));
+    }
+
+    #[test]
+    fn the_creative_module_is_a_module_this_port_runs() {
+        let kind = ModuleKind::of(ModuleKind::CREATIVE);
+        assert_eq!(kind, ModuleKind::Creative);
+        assert!(kind.is_known());
+        assert_eq!(kind.item(), "modularrouters:creative_module");
+        // `CreativeModule.isDirectional()` is false and it is not ranged: it
+        // works on the router's own buffer, like the void module.
+        assert_eq!(kind.base_range(), None);
+        assert_eq!(kind.max_range(), None);
+        assert!(!kind.is_targeted());
+        assert!(!kind.is_sender());
+    }
+
+    #[test]
+    fn a_creative_operation_offers_the_stack_at_its_cursor() {
+        let stacks = [
+            FilterEntry::new("minecraft:stone", 3),
+            FilterEntry::new("minecraft:dirt", 5),
+        ];
+        let pick = pick_creative(&stacks, 0, 1, None, |_| 64).expect("the first entry inserts");
+        assert_eq!(pick.index, 0);
+        assert_eq!(pick.item, "minecraft:stone");
+        assert_eq!(pick.count, 1);
+        assert_eq!(
+            pick.next, 1,
+            "the cursor moves past the entry that inserted"
+        );
+        // The saved stack's own count is not the offer: upstream copies the
+        // entry `withCount(getItemsPerTick)`, so a filter stack of 3 inserts one.
+        let pick = pick_creative(&stacks, 1, 2, None, |_| 64).expect("the second entry inserts");
+        assert_eq!(
+            (pick.index, pick.item.as_str(), pick.count),
+            (1, "minecraft:dirt", 2)
+        );
+        assert_eq!(pick.next, 0, "the cursor wraps");
+        // Round robin, as the buffer is emptied between operations: stone,
+        // dirt, stone.
+        let mut cursor = 0;
+        let mut order = Vec::new();
+        for _ in 0..3 {
+            let pick = pick_creative(&stacks, cursor, 1, None, |_| 64).expect("an entry inserts");
+            order.push(pick.item.clone());
+            cursor = pick.next;
+        }
+        assert_eq!(
+            order,
+            ["minecraft:stone", "minecraft:dirt", "minecraft:stone"]
+        );
+    }
+
+    #[test]
+    fn a_creative_operation_skips_an_entry_the_buffer_refuses_and_stops_when_one_takes() {
+        let stacks = [
+            FilterEntry::new("minecraft:stone", 1),
+            FilterEntry::new("minecraft:dirt", 1),
+        ];
+        // The buffer holds stone: the dirt entry inserts nothing, so the scan
+        // goes on to stone, whose room is 63.
+        let buffer = Stack::of("minecraft:stone", 63);
+        let pick = pick_creative(&stacks, 1, 4, Some(&buffer), |_| 64).expect("stone inserts");
+        assert_eq!(
+            (pick.index, pick.item.as_str(), pick.count),
+            (0, "minecraft:stone", 1)
+        );
+        // A full buffer refuses every entry: no work, and the cursor stays put.
+        let full = Stack::of("minecraft:stone", 64);
+        assert_eq!(pick_creative(&stacks, 1, 4, Some(&full), |_| 64), None);
+        // A stack-limit-1 item takes one even when the operation offers four.
+        let tools = [FilterEntry::new("minecraft:wooden_pickaxe", 1)];
+        let pick = pick_creative(&tools, 0, 4, None, |_| 1).expect("one fits");
+        assert_eq!(pick.count, 1);
+        // Nothing is offered when the router moves zero items.
+        assert_eq!(pick_creative(&stacks, 0, 0, None, |_| 64), None);
+        // An empty filter inserts nothing.
+        assert_eq!(pick_creative(&[], 0, 1, None, |_| 64), None);
+    }
+
+    #[test]
     fn a_puller_tops_up_the_buffers_own_item_first() {
         let slots = [
             Slot::new(0, "minecraft:dirt", 5),
@@ -3519,6 +5608,7 @@ mod tests {
             item: "minecraft:stone".to_string(),
             count: 60,
             extra: String::new(),
+            inspection: InspectionValues::default(),
         };
         // Room left for the buffer's stone is 4, so only 4 are taken.
         assert_eq!(
@@ -3530,6 +5620,7 @@ mod tests {
             item: "minecraft:stone".to_string(),
             count: 64,
             extra: String::new(),
+            inspection: InspectionValues::default(),
         };
         assert_eq!(
             pick_pull(&slots, &Filter::any(), Some(&full), |_| 64, 1, 0),
@@ -3551,6 +5642,7 @@ mod tests {
             item: "minecraft:stone".to_string(),
             count: 15,
             extra: String::new(),
+            inspection: InspectionValues::default(),
         };
         assert_eq!(
             pick_pull(&slots, &stone, Some(&one), |_| 16, 8, 0),
@@ -3561,6 +5653,7 @@ mod tests {
             item: "minecraft:dirt".to_string(),
             count: 1,
             extra: String::new(),
+            inspection: InspectionValues::default(),
         };
         assert_eq!(pick_pull(&slots, &stone, Some(&dirt), |_| 64, 8, 0), None);
         // No acceptable slot, no operation.
@@ -3589,6 +5682,7 @@ mod tests {
             item: "minecraft:diamond".to_string(),
             count: 60,
             extra: named.to_string(),
+            inspection: InspectionValues::default(),
         };
         assert_eq!(
             pick_pull(&slots, &Filter::any(), Some(&buffer), |_| 64, 8, 0),
@@ -3621,6 +5715,7 @@ mod tests {
                 item: "minecraft:stone".to_string(),
                 count: 3,
                 extra: String::new(),
+                inspection: InspectionValues::default(),
             }
         );
         let topped = buffer_after_pull(Some(&after_pull), &Stack::of("minecraft:stone", 1), 2);
@@ -3640,6 +5735,7 @@ mod tests {
             item: "minecraft:stone".to_string(),
             count: 60,
             extra: String::new(),
+            inspection: InspectionValues::default(),
         };
         assert_eq!(
             buffer_room(Some(&stone), &Stack::of("minecraft:stone", 1), 64),
@@ -3653,6 +5749,7 @@ mod tests {
             item: "minecraft:stone".to_string(),
             count: 64,
             extra: String::new(),
+            inspection: InspectionValues::default(),
         };
         assert_eq!(
             buffer_room(Some(&full), &Stack::of("minecraft:stone", 1), 64),
@@ -3666,6 +5763,7 @@ mod tests {
             item: "minecraft:stone".to_string(),
             count: 3,
             extra: String::new(),
+            inspection: InspectionValues::default(),
         };
         assert_eq!(
             pick_send(Some(&stone), &Filter::any(), 1),
@@ -4040,7 +6138,7 @@ mod tests {
             AugmentKind::from_name("range_down"),
             Some(AugmentKind::RangeDown)
         );
-        assert_eq!(AugmentKind::from_name("mimic"), None);
+        assert_eq!(AugmentKind::from_name("not_an_augment"), None);
         // An augment this port does not run keeps its id, and fills its slot once.
         let carried = AugmentKind::of("example:range_augment");
         assert_eq!(
@@ -4126,6 +6224,51 @@ mod tests {
             Module::new(ModuleKind::PullerMk1, Relative::Front, Filter::any()).current_range(),
             None
         );
+    }
+
+    #[test]
+    fn the_filter_round_robin_augment_is_one_per_module_and_switches_the_filter() {
+        // `FilterRoundRobinAugment.getMaxAugments`: one per module, none on the
+        // Creative Module (its operation walks the saved stacks itself).
+        let kind = AugmentKind::of("modularrouters:filter_round_robin_augment");
+        assert_eq!(kind, AugmentKind::FilterRoundRobin);
+        assert!(kind.is_known());
+        assert_eq!(kind.name(), "filter_round_robin");
+        assert_eq!(
+            AugmentKind::from_name("filter_round_robin"),
+            Some(AugmentKind::FilterRoundRobin)
+        );
+        assert_eq!(ModuleKind::PullerMk1.augment_limit(&kind), 1);
+        assert_eq!(ModuleKind::Creative.augment_limit(&kind), 0);
+        // The augment is the switch: installing it turns the filter's
+        // single-entry test on, and removing it turns that off but keeps the
+        // saved counter, exactly as the counter stays on the module item.
+        let mut module = Module::new(
+            ModuleKind::PullerMk1,
+            Relative::Front,
+            Filter::new(
+                true,
+                vec!["minecraft:stone".into(), "minecraft:dirt".into()],
+            ),
+        );
+        assert!(!module.filter.round_robin());
+        assert!(module.add_augment(kind.clone()));
+        assert!(module.filter.round_robin());
+        assert!(!module.add_augment(kind.clone()), "one per slot");
+        module.filter.set_rr_counter(1);
+        assert!(module.remove_augment(&kind));
+        assert!(!module.filter.round_robin());
+        assert_eq!(
+            module.filter.rr_counter(),
+            1,
+            "the counter is kept while the augment is out"
+        );
+        assert!(module.add_augment(kind));
+        assert_eq!(module.filter.rr_counter(), 1);
+        // A filter edit keeps the switch and the counter (normalised).
+        module.set_filter(Filter::new(true, vec!["minecraft:dirt".into()]));
+        assert!(module.filter.round_robin());
+        assert_eq!(module.filter.rr_counter(), 0, "one entry normalises to 0");
     }
 
     #[test]
@@ -4816,7 +6959,48 @@ mod tests {
         keep: u32,
         max_stack: u32,
     ) -> (Vacuum, usize) {
-        let Some(mut op) = VacuumOp::start(buffer, filter, keep, items, max_stack) else {
+        sweep_with(
+            buffer,
+            dropped,
+            filter,
+            items,
+            keep,
+            max_stack,
+            PickupDelayRule::Enforce,
+        )
+    }
+
+    /// Like [`sweep`], with the Fast Pickup Augment installed: a dropped item
+    /// that still carries a pickup delay is a candidate too.
+    fn sweep_fast(
+        buffer: Option<&Stack>,
+        dropped: &[Dropped],
+        filter: &Filter,
+        items: u32,
+        keep: u32,
+        max_stack: u32,
+    ) -> (Vacuum, usize) {
+        sweep_with(
+            buffer,
+            dropped,
+            filter,
+            items,
+            keep,
+            max_stack,
+            PickupDelayRule::Ignore,
+        )
+    }
+
+    fn sweep_with(
+        buffer: Option<&Stack>,
+        dropped: &[Dropped],
+        filter: &Filter,
+        items: u32,
+        keep: u32,
+        max_stack: u32,
+        rule: PickupDelayRule,
+    ) -> (Vacuum, usize) {
+        let Some(mut op) = VacuumOp::start(buffer, filter, keep, items, max_stack, rule) else {
             return (Vacuum::default(), 0);
         };
         let mut resolved = 0;
@@ -4946,6 +7130,7 @@ mod tests {
             item: "minecraft:stone".to_string(),
             count: 1,
             extra: "hex:0a".to_string(),
+            inspection: InspectionValues::default(),
         };
         let plain = ground("minecraft:stone", 8);
         let (plan, _) = sweep(
@@ -5045,6 +7230,160 @@ mod tests {
         assert!(plan.takes.is_empty());
     }
 
+    /// One experience orb of `value` points, standing for `count` orbs.
+    fn xp(value: i32, count: u32) -> XpOrb {
+        XpOrb { value, count }
+    }
+
+    /// Run one XP Vacuum operation over `orbs` the way the tick does and answer
+    /// the plan with how many orbs it took something from.
+    fn sweep_xp(
+        buffer: Option<&Stack>,
+        orbs: &[XpOrb],
+        items: u32,
+        buffered: u32,
+        max_stack: u32,
+    ) -> (XpVacuum, usize) {
+        let started = XpVacuumOp::start(buffer, items, buffered, XP_PER_BOTTLE, max_stack);
+        let Some(mut op) = started else {
+            return (XpVacuum::default(), 0);
+        };
+        let mut resolved = 0;
+        for (index, orb) in orbs.iter().enumerate() {
+            if op.offer(index, orb).is_some() {
+                resolved += 1;
+            }
+        }
+        (op.finish(), resolved)
+    }
+
+    #[test]
+    fn an_xp_vacuum_augment_fits_only_the_vacuum() {
+        // `XPVacuumAugment.getMaxAugments`: one on the Vacuum Module, none elsewhere.
+        assert_eq!(
+            ModuleKind::of("modularrouters:vacuum_module"),
+            ModuleKind::Vacuum
+        );
+        assert_eq!(ModuleKind::Vacuum.xp_vacuum_limit(), Some(1));
+        assert_eq!(ModuleKind::PullerMk1.xp_vacuum_limit(), None);
+        assert_eq!(ModuleKind::Vacuum.augment_limit(&AugmentKind::XpVacuum), 1);
+        assert_eq!(
+            ModuleKind::PullerMk1.augment_limit(&AugmentKind::XpVacuum),
+            0
+        );
+        assert_eq!(
+            AugmentKind::of("modularrouters:xp_vacuum_augment"),
+            AugmentKind::XpVacuum
+        );
+        assert_eq!(
+            AugmentKind::from_name("xp_vacuum"),
+            Some(AugmentKind::XpVacuum)
+        );
+        assert_eq!(
+            AugmentKind::XpVacuum.item(),
+            "modularrouters:xp_vacuum_augment"
+        );
+        assert_eq!(AugmentKind::XpVacuum.name(), "xp_vacuum");
+        assert!(AugmentKind::XpVacuum.is_known());
+        // The module only switches to XP mode with the augment installed.
+        let plain = Module::new(ModuleKind::Vacuum, Relative::None, Filter::any());
+        assert!(!plain.xp_vacuum());
+        let mut augments = Augments::default();
+        assert!(augments.add(AugmentKind::XpVacuum, XP_VACUUM_LIMIT));
+        let mut augmented = plain.with_augments(augments);
+        assert!(augmented.xp_vacuum());
+        // …and its limit is the Vacuum's alone.
+        assert!(!augmented.augments.add(AugmentKind::XpVacuum, 1));
+    }
+
+    #[test]
+    fn an_xp_vacuum_buffers_the_points_it_has_not_turned_into_a_bottle() {
+        // `handleXpMode` adds the orb's value and makes a bottle only when the
+        // buffer is **strictly over** the ratio (`xpBuffered > xpRatio`), so one
+        // 7-point orb makes none and keeps 7 points for the next operation.
+        let (plan, resolved) = sweep_xp(None, &[xp(7, 1)], 1, 0, 64);
+        assert_eq!(resolved, 1);
+        assert_eq!(plan.takes, vec![(0, 1)]);
+        assert_eq!(plan.bottles, 0, "7 points are not over the ratio of 7");
+        assert_eq!(plan.buffered, 7);
+        assert_eq!(plan.buffer, None);
+        assert!(plan.worked(), "the orb was taken even without a bottle");
+
+        // The next 7 points make two bottles: 14 / 7.
+        let (plan, _) = sweep_xp(None, &[xp(7, 1)], 1, 7, 64);
+        assert_eq!(plan.bottles, 2);
+        assert_eq!(plan.buffered, 0);
+        assert_eq!(plan.buffer, Some(Stack::of(EXPERIENCE_BOTTLE, 2)));
+    }
+
+    #[test]
+    fn an_xp_vacuum_turns_eight_points_into_one_bottle() {
+        // 8 > 7: one bottle, and the odd point stays buffered.
+        let (plan, _) = sweep_xp(None, &[xp(8, 1)], 1, 0, 64);
+        assert_eq!(plan.bottles, 1);
+        assert_eq!(plan.buffered, 1);
+        assert_eq!(plan.buffer, Some(Stack::of(EXPERIENCE_BOTTLE, 1)));
+        assert!(plan.worked());
+    }
+
+    #[test]
+    fn an_xp_vacuum_takes_one_orb_count_per_operation_item() {
+        // `rate = getItemsPerTick` is spent one orb count at a time, per orb.
+        let (plan, _) = sweep_xp(None, &[xp(8, 3)], 1, 0, 64);
+        assert_eq!(plan.takes, vec![(0, 1)], "one count at one item per op");
+        let (plan, _) = sweep_xp(None, &[xp(8, 3)], 2, 0, 64);
+        assert_eq!(plan.takes, vec![(0, 2)]);
+        // Two orbs: each gets its own rate (upstream resets it per orb), and
+        // the second one sees the first one's buffered points.
+        let (plan, _) = sweep_xp(None, &[xp(7, 1), xp(7, 1)], 1, 0, 64);
+        assert_eq!(plan.takes, vec![(0, 1), (1, 1)]);
+        assert_eq!(plan.bottles, 2);
+    }
+
+    #[test]
+    fn an_xp_vacuum_respects_its_buffer_and_drops_what_it_cannot_hold() {
+        // A buffer of 63 bottles has room for one, and 7 points are already
+        // buffered: a 7-point orb takes the buffer over the ratio by two
+        // bottles, so one is inserted and the other dropped, as
+        // `insertBuffer`'s excess is.
+        let nearly = Stack::of(EXPERIENCE_BOTTLE, 63);
+        let (plan, _) = sweep_xp(Some(&nearly), &[xp(7, 1)], 1, 7, 64);
+        assert_eq!(plan.bottles, 1);
+        assert_eq!(plan.buffer, Some(Stack::of(EXPERIENCE_BOTTLE, 64)));
+        assert_eq!(plan.dropped, 1);
+        assert_eq!(plan.buffered, 0);
+
+        // A full buffer is no operation at all: nothing is read.
+        let full = Stack::of(EXPERIENCE_BOTTLE, 64);
+        assert!(XpVacuumOp::start(Some(&full), 1, 0, XP_PER_BOTTLE, 64).is_none());
+        // A buffer holding another item refuses the operation, and so does a
+        // zero budget.
+        let stone = Stack::of("minecraft:stone", 1);
+        assert!(XpVacuumOp::start(Some(&stone), 1, 0, XP_PER_BOTTLE, 64).is_none());
+        assert!(XpVacuumOp::start(None, 0, 0, XP_PER_BOTTLE, 64).is_none());
+    }
+
+    #[test]
+    fn an_xp_vacuum_leaves_orbs_it_cannot_take_alone() {
+        // A full buffer refuses before the orb list is read.
+        let (plan, resolved) = sweep_xp(
+            Some(&Stack::of(EXPERIENCE_BOTTLE, 64)),
+            &[xp(8, 1)],
+            1,
+            0,
+            64,
+        );
+        assert_eq!(resolved, 0);
+        assert_eq!(plan, XpVacuum::default());
+        // An orb worth nothing is still taken (upstream spends it), but it
+        // moves no XP and so is not "work".
+        let (plan, resolved) = sweep_xp(None, &[xp(0, 1)], 1, 0, 64);
+        assert_eq!(resolved, 1);
+        assert_eq!(plan.takes, vec![(0, 1)]);
+        assert!(!plan.worked(), "no XP moved is no operation");
+        assert_eq!(plan.buffered, 0);
+    }
+
     #[test]
     fn a_vacuum_with_no_room_in_its_buffer_resolves_no_dropped_item() {
         // Found in review (NikitaMGrimm, 2026-11-23): the vacuum used to resolve and
@@ -5064,7 +7403,17 @@ mod tests {
         );
         assert_eq!(resolved, 0, "a full buffer resolves no entity at all");
         assert_eq!(plan, Vacuum::default());
-        assert!(VacuumOp::start(Some(&full), &Filter::any(), 0, 64, 64).is_none());
+        assert!(
+            VacuumOp::start(
+                Some(&full),
+                &Filter::any(),
+                0,
+                64,
+                64,
+                PickupDelayRule::Enforce
+            )
+            .is_none()
+        );
 
         // The same for a buffer at the module's regulation amount (`spaceInRouter`
         // is `min(maxStack, amount) − inRouter`, so the amount of three is full).
@@ -5097,7 +7446,9 @@ mod tests {
         );
 
         // An operation that moves no items reads nothing either.
-        assert!(VacuumOp::start(None, &Filter::any(), 0, 0, 64).is_none());
+        assert!(
+            VacuumOp::start(None, &Filter::any(), 0, 0, 64, PickupDelayRule::Enforce).is_none()
+        );
 
         // The control: one item of room does read, and takes it.
         let nearly = Stack::of("minecraft:stone", 63);
@@ -5510,9 +7861,9 @@ mod tests {
     fn an_extruder_extends_only_while_the_router_is_powered() {
         // `CompiledExtruderModule1.shouldExtend` for the default ALWAYS mode:
         // power > 0 extends, power == 0 withdraws.
-        assert!(!extruder_should_extend(0));
-        assert!(extruder_should_extend(1));
-        assert!(extruder_should_extend(15));
+        assert!(!extruder_should_extend(0, RedstoneBehaviour::Always));
+        assert!(extruder_should_extend(1, RedstoneBehaviour::Always));
+        assert!(extruder_should_extend(15, RedstoneBehaviour::Always));
         // `placePos = relative(dir, distance + 1)`, `breakPos = relative(dir, distance)`
         assert_eq!(extruder_place_offset(0), 1);
         assert_eq!(extruder_place_offset(3), 4);
@@ -6384,5 +8735,793 @@ mod tests {
         assert_eq!(opposite_face(NORTH), SOUTH);
         assert_eq!(opposite_face(EAST), WEST);
         assert_eq!(opposite_face(UP), DOWN);
+    }
+
+    #[test]
+    fn an_activator_is_a_known_directional_ranged_kind() {
+        // `ActivatorModule extends ModuleItem implements IRangedModule`
+        // (base 5, hard max 10); it is directional (`isDirectional`, so a
+        // relative direction names its face) and NOT targeted, and its
+        // compiled class runs one fake-player use per operation, so a Stack
+        // Augment's count is never read — but upstream's StackAugment class
+        // test still gives it six (`getMaxAugments` tests the module class,
+        // and ActivatorModule is not one of the seven it refuses).
+        let kind = ModuleKind::of(ModuleKind::ACTIVATOR);
+        assert_eq!(kind, ModuleKind::Activator);
+        assert_eq!(kind.item(), "modularrouters:activator_module");
+        assert!(kind.is_known());
+        assert!(!kind.is_targeted());
+        assert!(!kind.is_sender());
+        assert_eq!(kind.base_range(), Some(5));
+        assert_eq!(kind.max_range(), Some(10));
+        assert_eq!(ACTIVATOR_BASE_RANGE, 5);
+        assert_eq!(ACTIVATOR_MAX_RANGE, 10);
+        assert_eq!(activator_range(0), 5);
+        assert_eq!(activator_range(1), 6, "one Range Up is one block");
+        assert_eq!(activator_range(-4), 1, "never shorter than one block");
+        assert_eq!(activator_range(100), 10, "capped at 10");
+        assert_eq!(kind.stack_augment_limit(), Some(6));
+        assert_eq!(kind.augment_limit(&AugmentKind::RangeUp), 5);
+        assert_eq!(kind.augment_limit(&AugmentKind::RangeDown), 4);
+        assert_eq!(kind.regulator_limit(), Some(1));
+
+        let module = Module::new(kind, Relative::Front, Filter::any());
+        assert_eq!(module.current_range(), Some(5));
+        assert!(!module.uses_target());
+    }
+
+    #[test]
+    fn an_activator_aims_at_the_first_solid_block_within_its_range() {
+        // `CompiledActivatorModule.doRayTrace` (LEVEL look): from the block
+        // beside the router it steps along the facing to the first block
+        // with a shape, at most `range` blocks out; nothing solid in reach
+        // is a miss (the item is then used in the air).
+        let router: Pos = [10, 100, 0];
+        let solid = |pos: Pos| pos == [10, 100, -2];
+        assert_eq!(
+            activator_target(router, NORTH, 5, &solid),
+            Some([10, 100, -2]),
+            "the first solid block along the facing, empties stepped over"
+        );
+        assert_eq!(
+            activator_target(router, NORTH, 1, &solid),
+            None,
+            "the block at two blocks out is past a reach of one"
+        );
+        let nothing = |_pos: Pos| false;
+        assert_eq!(
+            activator_target(router, NORTH, 5, &nothing),
+            None,
+            "all air within reach is the air-use fallback"
+        );
+        let beside = |pos: Pos| pos == [10, 100, -1];
+        assert_eq!(
+            activator_target(router, NORTH, 5, &beside),
+            Some([10, 100, -1]),
+            "the adjacent block is the first hit"
+        );
+        assert_eq!(
+            activator_target(router, SOUTH, 5, &|pos: Pos| pos == [10, 100, 3]),
+            Some([10, 100, 3])
+        );
+        assert_eq!(
+            activator_target(router, UP, 5, &|pos: Pos| pos == [10, 103, 0]),
+            Some([10, 103, 0])
+        );
+    }
+
+    #[test]
+    fn an_activator_refuses_a_blacklisted_or_filter_refused_buffer() {
+        // `CompiledActivatorModule.execute`: a buffer item in the
+        // `activator_blacklist` item tag never runs; a non-empty buffer must
+        // pass the filter; an EMPTY buffer (the empty-hand click) runs only
+        // under an empty or blacklist filter, never an empty whitelist.
+        let any = Filter::any();
+        let dirt_only = Filter::new(true, vec!["minecraft:dirt".to_string()]);
+        let blacklisted = Filter::new(false, vec!["minecraft:stone".to_string()]);
+        assert!(activator_accepts(
+            &any,
+            Some(&Stack::of("minecraft:water_bucket", 1)),
+            false
+        ));
+        assert!(!activator_accepts(
+            &any,
+            Some(&Stack::of("minecraft:water_bucket", 1)),
+            true
+        ));
+        assert!(!activator_accepts(
+            &dirt_only,
+            Some(&Stack::of("minecraft:water_bucket", 1)),
+            false
+        ));
+        assert!(activator_accepts(
+            &dirt_only,
+            Some(&Stack::of("minecraft:dirt", 1)),
+            false
+        ));
+        assert!(!activator_accepts(
+            &blacklisted,
+            Some(&Stack::of("minecraft:stone", 1)),
+            false
+        ));
+        assert!(activator_accepts(&any, None, false));
+        assert!(activator_accepts(&blacklisted, None, false));
+        assert!(!activator_accepts(&dirt_only, None, false));
+        // An empty whitelist is an empty filter upstream (`!isEmpty` is
+        // false), so the empty hand still runs.
+        let empty_whitelist = Filter::new(true, vec![]);
+        assert!(activator_accepts(&empty_whitelist, None, false));
+    }
+
+    #[test]
+    fn a_regex_matches_anywhere_and_case_insensitively() {
+        // `RegexMatcher`: `Pattern.compile(r, CASE_INSENSITIVE).matcher(name).find()`
+        // over the item's registry path - find, not full match.
+        assert!(regex_matches("stone", "stone"));
+        assert!(regex_matches("stone", "redstone_block"), "find anywhere");
+        assert!(regex_matches("STONE", "redstone"), "case-insensitive");
+        assert!(!regex_matches("stone", "dirt"));
+        assert!(regex_matches("", "dirt"), "an empty regex matches anything");
+        assert!(regex_matches("ore", "iron_ore"));
+    }
+
+    #[test]
+    fn a_regex_supports_groups_alternation_classes_and_quantifiers() {
+        assert!(regex_matches("(stone|dirt)", "dirt"));
+        assert!(!regex_matches("(stone|dirt)", "gravel"));
+        assert!(regex_matches("st.ne", "stone"));
+        assert!(
+            !regex_matches("^st.ne$", "stone_block"),
+            "the dot is one char"
+        );
+        assert!(regex_matches("[a-z]+_ore", "iron_ore"));
+        assert!(!regex_matches("[^a-z]+_ore", "iron_ore"));
+        assert!(regex_matches("[0-9a-f]{2}", "item_1a"));
+        assert!(regex_matches("^iron_", "iron_ore"));
+        assert!(!regex_matches("^ore", "iron_ore"));
+        assert!(regex_matches("_ore$", "iron_ore"));
+        assert!(!regex_matches("_iron$", "iron_ore"));
+        assert!(regex_matches("o{2}", "wood"));
+        assert!(!regex_matches("o{3}", "wood"));
+        assert!(regex_matches("o{1,}", "wood"));
+        assert!(regex_matches("colou?r", "color"));
+        assert!(regex_matches("colou?r", "colour"));
+        assert!(regex_matches(r"\d+", "item_12"));
+        assert!(regex_matches(r"\w+", "iron_ore"));
+        assert!(regex_matches(r"\.", "a.b"));
+        assert!(!regex_matches(r"\.", "ab"), "an escaped dot is literal");
+        assert!(regex_matches(r"\\", "a\\b"));
+    }
+
+    #[test]
+    fn an_invalid_or_pathological_regex_matches_nothing() {
+        // `PatternSyntaxException`: the pattern is logged and skipped.
+        assert!(!regex_matches("(unclosed", "stone"));
+        assert!(!regex_matches("[", "stone"));
+        assert!(!regex_matches("*stone", "stone"));
+        // The ReDoS guard: upstream reads at most 256 chars through its
+        // LimitedReadCharSequence; this engine bounds its steps instead, so a
+        // catastrophic pattern answers false rather than hanging.
+        let text = format!("{}b", "a".repeat(64));
+        assert!(!regex_matches("(a+)+$", &text));
+    }
+
+    #[test]
+    fn a_smart_filter_entry_matches_by_its_own_rule() {
+        // `Filter.createMatcher`: a `SmartFilterItem` in a filter slot compiles
+        // to its own matcher.
+        let regex = FilterEntry::smart(
+            "modularrouters:regex_filter",
+            SmartFilter::Regex(vec!["(stone|dirt)".to_string()]),
+        );
+        assert!(regex.matches("minecraft:stone"));
+        assert!(regex.matches("minecraft:dirt"));
+        assert!(!regex.matches("minecraft:gravel"));
+        // `RegexMatcher` matches the registry **path** (after the colon), so a
+        // pattern that names the namespace never matches.
+        let namespaced = FilterEntry::smart(
+            "modularrouters:regex_filter",
+            SmartFilter::Regex(vec!["minecraft:dirt".to_string()]),
+        );
+        assert!(!namespaced.matches("minecraft:dirt"));
+        // `ModMatcher` matches the item's namespace.
+        let mods = FilterEntry::smart(
+            "modularrouters:mod_filter",
+            SmartFilter::Mod(vec!["minecraft".to_string()]),
+        );
+        assert!(mods.matches("minecraft:stone"));
+        assert!(!mods.matches("modularrouters:regex_filter"));
+        // A plain entry still matches its id exactly.
+        let plain = FilterEntry::new("minecraft:stone", 1);
+        assert!(plain.matches("minecraft:stone"));
+        assert!(!plain.matches("minecraft:dirt"));
+    }
+
+    #[test]
+    fn a_filter_with_a_smart_entry_uses_its_matcher() {
+        let filter = Filter::stacks(
+            true,
+            vec![FilterEntry::smart(
+                "modularrouters:regex_filter",
+                SmartFilter::Regex(vec!["_ore$".to_string()]),
+            )],
+        );
+        assert!(filter.accepts("minecraft:iron_ore"));
+        assert!(!filter.accepts("minecraft:iron_ingot"));
+        // A blacklist inverts the matcher, as it inverts a plain entry.
+        let blacklist = Filter::stacks(
+            false,
+            vec![FilterEntry::smart(
+                "modularrouters:regex_filter",
+                SmartFilter::Regex(vec!["_ore$".to_string()]),
+            )],
+        );
+        assert!(!blacklist.accepts("minecraft:iron_ore"));
+        assert!(blacklist.accepts("minecraft:iron_ingot"));
+    }
+
+    #[test]
+    fn round_robin_advances_over_smart_entries() {
+        let mut filter = Filter::stacks(
+            true,
+            vec![
+                FilterEntry::smart(
+                    "modularrouters:regex_filter",
+                    SmartFilter::Regex(vec!["stone".to_string()]),
+                ),
+                FilterEntry::new("minecraft:dirt", 1),
+            ],
+        )
+        .with_round_robin(true);
+        assert!(filter.accepts("minecraft:stone"));
+        assert!(!filter.accepts("minecraft:dirt"));
+        assert_eq!(filter.cycle_round_robin(), Some(1));
+        assert!(!filter.accepts("minecraft:stone"));
+        assert!(filter.accepts("minecraft:dirt"));
+    }
+
+    #[test]
+    fn a_smart_filters_entry_list_is_known_capped_and_editable() {
+        // `SmartFilterItem`: the item is the filter, its entries are its saved
+        // payload; `MAX_SIZE` is six on the mod, tag and regex filters.
+        let mut smart =
+            SmartFilter::of("modularrouters:regex_filter").expect("a known smart filter");
+        assert_eq!(smart, SmartFilter::Regex(Vec::new()));
+        assert!(smart.entries().is_empty());
+        for n in 0..MAX_SMART_ENTRIES {
+            assert!(smart.add(&format!("pattern_{n}")));
+        }
+        assert_eq!(smart.entries().len(), MAX_SMART_ENTRIES);
+        assert!(!smart.add("pattern_0"), "a duplicate changes nothing");
+        assert!(!smart.add("one more"), "the list is full");
+        assert!(smart.remove("pattern_0"));
+        assert!(!smart.remove("pattern_0"));
+        smart.clear();
+        assert!(smart.entries().is_empty());
+        assert_eq!(SmartFilter::of("minecraft:stone"), None);
+        assert_eq!(
+            SmartFilter::of("modularrouters:mod_filter"),
+            Some(SmartFilter::Mod(Vec::new()))
+        );
+    }
+
+    #[test]
+    fn a_bulk_filter_matches_saved_ids_up_to_fifty_four() {
+        // `BulkItemFilter`: the filter holds up to `FILTER_SIZE` (54) stacks and
+        // `BulkItemMatcher` tests them through `SetofItemStack.contains`, which
+        // with the default module flags compares the item (and damage) only.
+        let mut bulk =
+            SmartFilter::of("modularrouters:bulk_item_filter").expect("a known smart filter");
+        assert_eq!(bulk, SmartFilter::Bulk(Vec::new()));
+        assert_eq!(bulk.limit(), MAX_BULK_ENTRIES);
+        assert!(bulk.add("minecraft:stone"));
+        assert!(bulk.add("minecraft:dirt"));
+        assert!(!bulk.add("minecraft:stone"), "a duplicate changes nothing");
+        let entry = FilterEntry::smart("modularrouters:bulk_item_filter", bulk.clone());
+        assert!(entry.matches("minecraft:stone"));
+        assert!(entry.matches("minecraft:dirt"));
+        assert!(!entry.matches("minecraft:gravel"));
+        for n in 0..(MAX_BULK_ENTRIES - 2) {
+            assert!(bulk.add(&format!("minecraft:item_{n}")));
+        }
+        assert_eq!(bulk.entries().len(), MAX_BULK_ENTRIES);
+        assert!(
+            !bulk.add("minecraft:one_more"),
+            "the bulk filter's list is full at 54, not at the string filters' six"
+        );
+    }
+
+    #[test]
+    fn a_tag_filter_matches_the_members_the_game_resolved() {
+        // `TagFilter` -> `TagMatcher`: `tagList.stream().anyMatch(stack::is)`.
+        // The tag service is the game's, so the pure layer matches the member
+        // list the glue resolves before a module runs.
+        let mut tag = SmartFilter::of("modularrouters:tag_filter").expect("a known smart filter");
+        assert!(tag.add("minecraft:logs"));
+        assert_eq!(tag.limit(), MAX_SMART_ENTRIES);
+        assert_eq!(tag.tag_names(), Some(&["minecraft:logs".to_string()][..]));
+        // Unresolved, a tag entry matches nothing: it has no members yet.
+        let unresolved = FilterEntry::smart("modularrouters:tag_filter", tag.clone());
+        assert!(!unresolved.matches("minecraft:oak_log"));
+        tag.set_tag_members(vec![
+            "minecraft:oak_log".to_string(),
+            "minecraft:birch_log".to_string(),
+        ]);
+        let entry = FilterEntry::smart("modularrouters:tag_filter", tag.clone());
+        assert!(entry.matches("minecraft:oak_log"));
+        assert!(entry.matches("minecraft:birch_log"));
+        assert!(!entry.matches("minecraft:stone"));
+        // The resolved members are a cache, not saved state: the filter equals
+        // the one a save reads back, and editing the tag list drops the cache.
+        assert_eq!(
+            tag,
+            SmartFilter::Tag {
+                tags: vec!["minecraft:logs".to_string()],
+                members: Vec::new()
+            }
+        );
+        let mut edited = tag.clone();
+        assert!(edited.add("minecraft:planks"));
+        assert_eq!(edited.members(), &[] as &[String]);
+    }
+
+    #[test]
+    fn a_filter_with_a_bulk_or_tag_entry_uses_its_matcher() {
+        let mut tag = SmartFilter::of("modularrouters:tag_filter").expect("a known smart filter");
+        assert!(tag.add("minecraft:logs"));
+        tag.set_tag_members(vec!["minecraft:oak_log".to_string()]);
+        let filter = Filter::stacks(
+            true,
+            vec![FilterEntry::smart("modularrouters:tag_filter", tag)],
+        );
+        assert!(filter.accepts("minecraft:oak_log"));
+        assert!(!filter.accepts("minecraft:stone"));
+        let bulk = Filter::stacks(
+            false,
+            vec![FilterEntry::smart(
+                "modularrouters:bulk_item_filter",
+                SmartFilter::Bulk(vec!["minecraft:stone".to_string()]),
+            )],
+        );
+        assert!(!bulk.accepts("minecraft:stone"));
+        assert!(bulk.accepts("minecraft:dirt"));
+    }
+
+    #[test]
+    fn inspection_comparisons_parse_test_and_print() {
+        // `InspectionMatcher.Comparison` is `{subject, op, target}` and tests
+        // `op.test(subject.evaluator(stack).orElse(-1), target)`.
+        let worn = InspectionValues {
+            durability: Some(20),
+            ..Default::default()
+        };
+        let comparison = Comparison::parse("durability lt 50").expect("a valid comparison");
+        assert_eq!(comparison.subject, InspectionSubject::Durability);
+        assert_eq!(comparison.op, InspectionOp::Lt);
+        assert_eq!(comparison.target, 50);
+        assert!(comparison.test(&worn));
+        assert_eq!(comparison.label(), "durability lt 50");
+        // A subject the stack does not answer is -1, as upstream's `orElse(-1)`.
+        let none = InspectionValues::default();
+        assert!(
+            Comparison::parse("durability lt 0")
+                .expect("a valid comparison")
+                .test(&none)
+        );
+        // Every operator, against one value.
+        let value = InspectionValues {
+            food: Some(4),
+            ..Default::default()
+        };
+        for (text, want) in [
+            ("food gt 3", true),
+            ("food gt 4", false),
+            ("food lt 5", true),
+            ("food le 4", true),
+            ("food ge 5", false),
+            ("food eq 4", true),
+            ("food ne 4", false),
+        ] {
+            assert_eq!(
+                Comparison::parse(text)
+                    .expect("a valid comparison")
+                    .test(&value),
+                want,
+                "{text}"
+            );
+        }
+        // Bad text, bad subject, bad operator and bad target are refused.
+        assert_eq!(Comparison::parse("durability lt"), None);
+        assert_eq!(Comparison::parse("nonsense lt 1"), None);
+        assert_eq!(Comparison::parse("durability xx 1"), None);
+        assert_eq!(Comparison::parse("durability lt many"), None);
+    }
+
+    #[test]
+    fn an_inspection_filter_matches_any_or_all_of_its_comparisons() {
+        // `InspectionMatcher.matchItem`: an empty list matches nothing; the
+        // default is match-any; match-all requires every comparison to match.
+        let mut smart =
+            SmartFilter::of("modularrouters:inspection_filter").expect("a known smart filter");
+        assert_eq!(smart.limit(), MAX_SMART_ENTRIES);
+        assert!(!smart.match_all());
+        let apple = InspectionValues {
+            food: Some(4),
+            ..Default::default()
+        };
+        assert!(
+            !smart.matches_with("minecraft:apple", &apple),
+            "no comparisons"
+        );
+        assert!(smart.add("food ge 4"));
+        assert!(smart.add("food lt 4"));
+        assert!(!smart.add("food ge 4"), "a duplicate changes nothing");
+        assert!(!smart.add("food nonsense 4"), "an invalid comparison");
+        assert!(smart.matches_with("minecraft:apple", &apple), "match-any");
+        smart.set_match_all(true);
+        assert!(smart.match_all());
+        assert!(!smart.matches_with("minecraft:apple", &apple), "match-all");
+        assert!(smart.remove("food lt 4"));
+        assert!(smart.matches_with("minecraft:apple", &apple));
+        // The list is capped at six comparisons, as `InspectionFilter.MAX_SIZE`.
+        smart.clear();
+        for n in 0..MAX_SMART_ENTRIES {
+            assert!(smart.add(&format!("food gt {n}")));
+        }
+        assert!(!smart.add("food gt 100"), "the list is full");
+    }
+
+    #[test]
+    fn an_inspection_filter_reads_the_stacks_values_in_the_filter_path() {
+        // The match path carries the stack's evaluated values: `Filter.test`
+        // hands the stack down to the smart matcher.
+        let mut smart =
+            SmartFilter::of("modularrouters:inspection_filter").expect("a known smart filter");
+        assert!(smart.add("durability lt 50"));
+        let entry = FilterEntry::smart("modularrouters:inspection_filter", smart);
+        let worn = InspectionValues {
+            durability: Some(20),
+            ..Default::default()
+        };
+        assert!(entry.matches_with("minecraft:iron_pickaxe", &worn));
+        // The id-only test has no values: the comparison reads -1, which
+        // `-1 < 50` accepts (upstream's `val.orElse(-1)` has the same quirk).
+        assert!(entry.matches("minecraft:iron_pickaxe"));
+        let filter = Filter::stacks(true, vec![entry]);
+        assert!(filter.accepts_with("minecraft:iron_pickaxe", &worn));
+        let pristine = InspectionValues {
+            durability: Some(100),
+            ..Default::default()
+        };
+        assert!(!filter.accepts_with("minecraft:iron_pickaxe", &pristine));
+    }
+
+    #[test]
+    fn redstone_behaviour_gates_a_module_as_upstreams_should_run_does() {
+        // `RedstoneBehaviour.shouldRun`: ALWAYS runs, LOW while unpowered,
+        // HIGH while powered, PULSE only on a pulse execution, NEVER never.
+        // A pulse counts as powered (`powered = pulsed || power > 0`).
+        use RedstoneBehaviour::{Always, High, Low, Never, Pulse};
+        for (mode, powered, pulsed, runs) in [
+            (Always, false, false, true),
+            (Always, true, false, true),
+            (Always, false, true, true),
+            (Low, false, false, true),
+            (Low, true, false, false),
+            (Low, true, true, false),
+            (High, false, false, false),
+            (High, true, false, true),
+            (High, false, true, false), // a pulse is only "powered" at the call site
+            (Pulse, false, false, false),
+            (Pulse, true, false, false),
+            (Pulse, false, true, true),
+            (Never, false, false, false),
+            (Never, true, true, false),
+        ] {
+            assert_eq!(
+                mode.should_run(powered, pulsed),
+                runs,
+                "{mode:?} powered={powered} pulsed={pulsed}"
+            );
+        }
+        // The saved name round-trips, and an unknown one reads ALWAYS
+        // (`forValue`'s fallback), which is also the default.
+        assert_eq!(RedstoneBehaviour::of("high"), High);
+        assert_eq!(High.name(), "high");
+        assert_eq!(RedstoneBehaviour::of("nonsense"), Always);
+        assert_eq!(RedstoneBehaviour::default(), Always);
+        assert_eq!(RedstoneBehaviour::from_name("pulse"), Some(Pulse));
+    }
+
+    #[test]
+    fn the_redstone_augment_is_one_per_module_and_the_extruder_decides_by_its_mode() {
+        // `RedstoneAugment.getMaxAugments` is 1 on every module - the Creative
+        // Module included, unlike the round-robin augment.
+        let kind = AugmentKind::of("modularrouters:redstone_augment");
+        assert_eq!(kind, AugmentKind::Redstone);
+        assert!(kind.is_known());
+        assert_eq!(kind.name(), "redstone");
+        assert_eq!(
+            AugmentKind::from_name("redstone"),
+            Some(AugmentKind::Redstone)
+        );
+        assert_eq!(ModuleKind::PullerMk1.augment_limit(&kind), 1);
+        assert_eq!(ModuleKind::Creative.augment_limit(&kind), 1);
+
+        // The default mode is ALWAYS: a plain module ignores redstone.
+        let mut puller = Module::new(ModuleKind::PullerMk1, Relative::Front, Filter::any());
+        assert_eq!(puller.redstone(), RedstoneBehaviour::Always);
+        assert!(puller.check_redstone(false, false));
+        puller.set_redstone(RedstoneBehaviour::High);
+        assert!(
+            !puller.check_redstone(false, false),
+            "HIGH waits for a signal"
+        );
+        assert!(puller.check_redstone(true, false));
+        // The Extruder is exempt from that gate (`CompiledExtruderModule1
+        // .checkRedstone` is true); its own extend decision reads the mode.
+        let extruder = Module::new(ModuleKind::Extruder1, Relative::Front, Filter::any())
+            .with_redstone(RedstoneBehaviour::Never);
+        assert!(extruder.check_redstone(false, false));
+        assert!(extruder_should_extend(1, RedstoneBehaviour::Always));
+        assert!(!extruder_should_extend(0, RedstoneBehaviour::Always));
+        assert!(extruder_should_extend(15, RedstoneBehaviour::High));
+        assert!(!extruder_should_extend(14, RedstoneBehaviour::High));
+        assert!(extruder_should_extend(0, RedstoneBehaviour::Low));
+        assert!(!extruder_should_extend(15, RedstoneBehaviour::Low));
+        assert!(!extruder_should_extend(15, RedstoneBehaviour::Never));
+        assert!(!extruder_should_extend(15, RedstoneBehaviour::Pulse));
+
+        // One augment per module, and the mode survives the augment coming out
+        // (upstream keeps the setting on the module stack).
+        let mut module = Module::new(ModuleKind::PullerMk1, Relative::Front, Filter::any());
+        assert!(module.add_augment(kind.clone()));
+        assert!(!module.add_augment(kind.clone()), "one per module");
+        module.set_redstone(RedstoneBehaviour::Low);
+        assert!(module.remove_augment(&kind));
+        assert_eq!(module.redstone(), RedstoneBehaviour::Low);
+    }
+
+    #[test]
+    fn the_mimic_augment_is_the_extruder_mk2s_alone_and_a_frame_answers_as_its_camouflage() {
+        // `MimicAugment.getMaxAugments`: 1 on the Extruder Mk2 and 0 on every
+        // other module - the only augment whose limit is about one module.
+        let kind = AugmentKind::of("modularrouters:mimic_augment");
+        assert_eq!(kind, AugmentKind::Mimic);
+        assert!(kind.is_known());
+        assert_eq!(kind.name(), "mimic");
+        assert_eq!(kind.item(), "modularrouters:mimic_augment");
+        assert_eq!(AugmentKind::from_name("mimic"), Some(AugmentKind::Mimic));
+        assert_eq!(ModuleKind::Extruder2.augment_limit(&kind), 1);
+        for module in [
+            ModuleKind::Extruder1,
+            ModuleKind::PullerMk1,
+            ModuleKind::Creative,
+            ModuleKind::Registered("example:extruder_like".to_string()),
+        ] {
+            assert_eq!(
+                module.augment_limit(&kind),
+                0,
+                "{} takes no Mimic Augment",
+                module.item()
+            );
+        }
+        // The module reads it: the arm's frames mimic only while it is in.
+        let mut module = Module::new(ModuleKind::Extruder2, Relative::Front, Filter::any());
+        assert!(!module.mimics());
+        assert!(module.add_augment(kind.clone()));
+        assert!(module.mimics());
+        assert!(!module.add_augment(kind.clone()), "one per module");
+
+        // `CamouflageableBlock` while `extendedMimic`: the camouflage's light,
+        // explosion resistance and destroy progress replace the frame's.
+        assert_eq!(mimicked_light(true, 15), 15);
+        assert_eq!(mimicked_light(false, 15), 0);
+        assert_eq!(mimicked_explosion_resistance(true, 1200.0), Some(1200.0));
+        assert_eq!(mimicked_explosion_resistance(false, 1200.0), None);
+        // Destroy progress is speed / hardness: a diamond pickaxe's 8 on the
+        // frame's 1.5 scaled to obsidian's 50 gives 8 / 50 / 30, obsidian's own
+        // progress with the same pickaxe.
+        let scaled = mimicked_break_speed(8.0, 1.5, 50.0, false);
+        assert!((scaled - 0.24).abs() < 1e-6, "{scaled}");
+        // A camouflage the tool cannot harvest takes vanilla's 100 divisor
+        // where the frame takes 30: the frame is slower by 30/100.
+        let penalised = mimicked_break_speed(8.0, 1.5, 50.0, true);
+        assert!((penalised - 0.072).abs() < 1e-6, "{penalised}");
+        assert_eq!(
+            mimicked_break_speed(8.0, 1.5, -1.0, false),
+            0.0,
+            "unbreakable"
+        );
+        assert_eq!(
+            mimicked_break_speed(8.0, 1.5, 0.0, false),
+            f32::MAX,
+            "instant"
+        );
+
+        // The saved camouflage is a blockstate string: `Name` plus its
+        // properties in name order, as `/setblock` reads it back.
+        assert_eq!(
+            camouflage_state(
+                "minecraft:oak_stairs",
+                &[
+                    ("half".to_string(), "bottom".to_string()),
+                    ("facing".to_string(), "east".to_string()),
+                ],
+            ),
+            "minecraft:oak_stairs[facing=east,half=bottom]"
+        );
+        assert_eq!(
+            camouflage_state("minecraft:glowstone", &[]),
+            "minecraft:glowstone"
+        );
+    }
+
+    #[test]
+    fn the_pickup_delay_augment_is_the_droppers_and_stamps_ten_ticks_each() {
+        // `PickupDelayAugment.getMaxAugments` is 20 on the Dropper Module - the
+        // class the Flinger extends - and 0 on every other module.
+        let kind = AugmentKind::of("modularrouters:pickup_delay_augment");
+        assert_eq!(kind, AugmentKind::PickupDelay);
+        assert!(kind.is_known());
+        assert_eq!(kind.item(), "modularrouters:pickup_delay_augment");
+        assert_eq!(kind.name(), "pickup_delay");
+        assert_eq!(
+            AugmentKind::from_name("pickup_delay"),
+            Some(AugmentKind::PickupDelay)
+        );
+        assert_eq!(ModuleKind::Dropper.augment_limit(&kind), 20);
+        assert_eq!(ModuleKind::Flinger.augment_limit(&kind), 20);
+        for module in [
+            ModuleKind::PullerMk1,
+            ModuleKind::SenderMk1,
+            ModuleKind::Vacuum,
+            ModuleKind::Extruder2,
+            ModuleKind::Registered("example:dropper_like".to_string()),
+        ] {
+            assert_eq!(
+                module.augment_limit(&kind),
+                0,
+                "{} takes no Pickup Delay Augment",
+                module.item()
+            );
+        }
+
+        // `CompiledDropperModule.pickupDelay` is `count * TICKS_PER_AUGMENT`:
+        // zero without the augment, ten ticks per augment.
+        let mut dropper = Module::new(ModuleKind::Dropper, Relative::Front, Filter::any());
+        assert_eq!(dropper.pickup_delay(), 0);
+        for expected in 1..=3u32 {
+            assert!(dropper.add_augment(kind.clone()));
+            assert_eq!(dropper.pickup_delay(), expected * 10);
+        }
+        // The Flinger inherits the dropper's compile, so it throws with the same
+        // delay from the same saved augments.
+        let mut flinger = Module::new(ModuleKind::Flinger, Relative::Front, Filter::any());
+        assert!(flinger.add_augment(kind.clone()));
+        assert!(flinger.add_augment(kind.clone()));
+        assert_eq!(flinger.pickup_delay(), 20);
+        // A saved count past the limit is cut on the read, as every augment's is.
+        let mut saved = Module::new(ModuleKind::Dropper, Relative::Front, Filter::any());
+        let slots = Augments::new(vec![Augment::new(kind.clone(), 25).expect("a count")]);
+        saved = saved.with_augments(slots);
+        assert_eq!(saved.augments().count(&kind), 20);
+        assert_eq!(saved.pickup_delay(), 200);
+    }
+
+    #[test]
+    fn the_fast_pickup_augment_lets_a_vacuum_take_a_delayed_drop() {
+        // `FastPickupAugment.getMaxAugments` is one on the Vacuum Module and none
+        // on every other module.
+        let kind = AugmentKind::of("modularrouters:fast_pickup_augment");
+        assert_eq!(kind, AugmentKind::FastPickup);
+        assert!(kind.is_known());
+        assert_eq!(kind.item(), "modularrouters:fast_pickup_augment");
+        assert_eq!(kind.name(), "fast_pickup");
+        assert_eq!(
+            AugmentKind::from_name("fast_pickup"),
+            Some(AugmentKind::FastPickup)
+        );
+        assert_eq!(ModuleKind::Vacuum.augment_limit(&kind), 1);
+        for module in [
+            ModuleKind::PullerMk1,
+            ModuleKind::Dropper,
+            ModuleKind::Flinger,
+            ModuleKind::Registered("example:vacuum_like".to_string()),
+        ] {
+            assert_eq!(
+                module.augment_limit(&kind),
+                0,
+                "{} takes no Fast Pickup Augment",
+                module.item()
+            );
+        }
+
+        // One per slot, and the module reads the flag from its slots.
+        let mut vacuum = Module::new(ModuleKind::Vacuum, Relative::None, Filter::any());
+        assert!(!vacuum.fast_pickup());
+        assert!(vacuum.add_augment(kind.clone()));
+        assert!(vacuum.fast_pickup());
+        assert!(!vacuum.add_augment(kind.clone()), "one is its limit");
+
+        // `!fastPickup && item.hasPickUpDelay()`: a delayed stack is skipped by
+        // the plain vacuum and taken at once with the augment.
+        let delayed = Dropped::of("minecraft:stone", 1, true);
+        let (plan, _) = sweep(
+            None,
+            std::slice::from_ref(&delayed),
+            &Filter::any(),
+            1,
+            0,
+            64,
+        );
+        assert!(plan.takes.is_empty(), "a delayed item is skipped");
+        let (plan, resolved) = sweep_fast(
+            None,
+            std::slice::from_ref(&delayed),
+            &Filter::any(),
+            1,
+            0,
+            64,
+        );
+        assert_eq!(plan.takes, vec![(0, 1)], "the augment takes it at once");
+        assert_eq!(plan.buffer, Some(Stack::of("minecraft:stone", 1)));
+        assert_eq!(resolved, 1);
+    }
+
+    #[test]
+    fn the_pushing_augment_is_the_extruders_alone_and_shoves_what_it_places() {
+        // `PushingAugment.getMaxAugments`: 64 on both Extruder modules and none
+        // on every other module.
+        let kind = AugmentKind::of("modularrouters:pushing_augment");
+        assert_eq!(kind, AugmentKind::Pushing);
+        assert!(kind.is_known());
+        assert_eq!(kind.item(), "modularrouters:pushing_augment");
+        assert_eq!(kind.name(), "pushing");
+        assert_eq!(
+            AugmentKind::from_name("pushing"),
+            Some(AugmentKind::Pushing)
+        );
+        assert_eq!(ModuleKind::Extruder1.augment_limit(&kind), PUSHING_LIMIT);
+        assert_eq!(ModuleKind::Extruder2.augment_limit(&kind), PUSHING_LIMIT);
+        for module in [
+            ModuleKind::PullerMk1,
+            ModuleKind::Vacuum,
+            ModuleKind::Creative,
+            ModuleKind::Registered("example:extruder_like".to_string()),
+        ] {
+            assert_eq!(
+                module.augment_limit(&kind),
+                0,
+                "{} takes no Pushing Augment",
+                module.item()
+            );
+        }
+
+        // `BASE_PUSH_STRENGTH + pushingAugments * AUGMENT_BOOST`, along the
+        // placed block's facing normal (`Vec3.atLowerCornerOf(normal).scale`).
+        let close = |got: [f64; 3], want: [f64; 3]| {
+            let mut close = true;
+            for axis in 0..3 {
+                close &= (got[axis] - want[axis]).abs() < 1e-9;
+            }
+            close
+        };
+        assert!(close(push_velocity(NORTH, 0), [0.0, 0.0, -0.55]));
+        assert!(close(push_velocity(NORTH, 1), [0.0, 0.0, -0.70]));
+        assert!(close(push_velocity(EAST, 2), [0.85, 0.0, 0.0]));
+        assert!(close(push_velocity(UP, 4), [0.0, 1.15, 0.0]));
+        assert!(close(push_velocity(DOWN, 64), [0.0, -10.15, 0.0]));
+
+        // One slot holds all sixty-four of them, and a save naming more is cut
+        // to the module's limit.
+        let mut extruder = Module::new(ModuleKind::Extruder1, Relative::Front, Filter::any());
+        for _ in 0..PUSHING_LIMIT {
+            assert!(extruder.add_augment(kind.clone()));
+        }
+        assert!(!extruder.add_augment(kind.clone()), "64 is the limit");
+        let saved = Augments::new(vec![Augment::new(kind, 100).unwrap()])
+            .capped(|augment| extruder.augment_limit(augment));
+        assert_eq!(saved.count(&AugmentKind::Pushing), PUSHING_LIMIT);
     }
 }
