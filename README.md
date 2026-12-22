@@ -5,7 +5,8 @@ the original mod — a **Puller Module Mk1** that takes items from the container
 beside the router into its one-slot buffer, a **Puller Module Mk2** that takes
 them from the container you select with it, up to 12 blocks away (24 with Range
 Augments in its four augment slots), a **Sender Module Mk1** that pushes them
-into the first container along its facing (up to 8 blocks, 16 with range upgrades),
+into the first container along its facing (up to 8 blocks, 16 with range upgrades,
+stepping past any block that is not solid-render: glass, water, torches),
 a **Sender Module Mk2** that inserts them into the container you select with it,
 up to 24 blocks away (48 with Range Augments; no line of sight needed),
 and a **Void Module** that permanently destroys the stack in the buffer, item by
@@ -33,10 +34,25 @@ each, the **Stack Augment** sets how many items one operation of that module
 moves (`1 << n`, up to 64), overriding the router's Stack Upgrades rather than
 adding to them, and the **Regulator Augment** turns the module's saved regulation
 amount on: a pull stops while the source still holds that many of the item, and a
-send tops its target up to it.
+send tops its target up to it, and the **Pickup Delay Augment** makes a Dropper's
+or Flinger's throw wait ten ticks per augment (up to twenty augments) before it
+can be collected, and the **Fast Pickup Augment** lets a Vacuum Module take
+dropped items that still carry a pickup delay, and the **XP Vacuum Augment**
+switches a Vacuum Module from items to experience orbs: every seven points
+become a Bottle o' Enchanting in its buffer, the remainder kept beside the
+module, and the **Pushing Augment** makes an Extruder shove whatever stands in
+the cell it places into, along its arm: 0.55 blocks a tick plus 0.15 per
+augment (up to sixty-four). A broken router keeps everything it holds — its
+installed modules, its upgrade slots, its redstone settings, its buffer stack
+with its components, and its FE and fluid stores — on the item it drops, and
+placing that item again restores them, clamped to the new router's capacity.
+The router's own redstone mode (always, low, high, never or pulse) is the
+router screen's redstone button: it gates the router's whole operation tick
+before any module runs, separate from a module's Redstone Augment, and the
+router's FE buffer refuses transfer while the mode is unsatisfied.
 
 Ported from Modular Routers 13.2.7 (`desht/ModularRouters`, MIT) as a
-clean-room rewrite for Horizon 26.3, built against SDK nightly `0a875da`
+clean-room rewrite for Horizon 26.3, built against SDK nightly `7ec3f5b`
 (api 0.2). One `.hmod` carries **both** halves — the code in `src/` and the block,
 items, models, textures, recipes, loot, tags and lang in `assets/` and `data/` —
 so a single file installs everything.
@@ -84,6 +100,9 @@ bricks and bricks.
    /modularrouters filter <x> <y> <z> <slot> whitelist|blacklist|add|remove|clear <item>
    /modularrouters upgrade <x> <y> <z> add|remove speed|stack
    /modularrouters regulate <x> <y> <z> <slot> <amount>
+   /modularrouters redstone <x> <y> <z> <always|low|high|never|pulse>          (the router)
+   /modularrouters redstone <x> <y> <z> <slot> <always|low|high|never|pulse>   (a module with
+                                                                              a Redstone Augment)
    /modularrouters fling <x> <y> <z> <slot> <speed> <pitch> <yaw>
    /modularrouters target <x> <y> <z> <slot> <x,y,z|none>
    /modularrouters pickaxe <x> <y> <z> <slot> <item>
@@ -95,7 +114,9 @@ bricks and bricks.
    `active=false`; working ones light their front face.
 
 A puller takes one item per second from the container it points at; a sender
-delivers one per second to the first container in its line of sight. A **Void
+delivers one per second to the first container along its facing, its scan
+passing through every block that is not solid-render (glass, water, torches,
+air) and stopping at a solid one (stone). A **Void
 Module** is the opposite: it deletes what the buffer holds, one item per
 operation (its filter decides; its direction is irrelevant). A **Dropper
 Module** is the Void Module's sibling with a destination: it throws what the
@@ -136,7 +157,10 @@ items inside a box six blocks in every direction around the router into its
 buffer, one item per operation (more with a Stack Upgrade or Augment), and only
 items its buffer already holds — or any item while the buffer is empty — that its
 filter accepts; give it a direction and it sweeps in front of the router only, one
-block past its reach to twice that reach. A **Puller
+block past its reach to twice that reach. With an **XP Vacuum Augment** it takes
+experience orbs instead of items: each orb's points join a buffer of XP and every
+whole 7 points become a Bottle o' Enchanting in the buffer (the average a bottle
+gives), the leftover points waiting for the next orb. A **Puller
 Mk2** ignores the direction and works on the block you gave it: sneak-right-click
 an inventory with the module in hand to select it (the block is not opened; the
 reply says `target set`), then install the module — it reaches 12 blocks, in the
@@ -158,9 +182,25 @@ no more — and a vacuum stops filling its buffer at it. The buffer is the
 block's item container on every side, so hoppers
 and pipes can fill or empty it.
 
-The screen, the other 11 modules, the other 8 upgrades, the other 7 augments
-(Mimic, Pickup Delay, …) and smart filters are not ported yet — see
-`notes.md`.
+A **Fluid Module Mk1** moves fluid between the router's one-bucket tank and the
+block its direction names: with a fluid handler there it fills or drains at the
+router's transfer rate (the Fluid Transfer Upgrade adds 10 mB/tick, to 400),
+and with a plain fluid block there it acts as a bucket does — a source goes into
+the tank (the block becomes air, or loses its water when it is waterlogged) and
+the tank's bucket goes back out as a source (or into a waterloggable block). The
+world path always moves exactly one bucket, and a source is the only thing it
+takes; the Mk2 does the same at the block you select.
+
+With a **Regulator Augment** its amount is a floor: a pull stops while the
+source holds that many, a push stops once its target does. The amount is a
+percentage of the tank's capacity by default, or millibuckets when the module's
+mB mode is on (`/modularrouters fluid <x> <y> <z> <slot> regulate_absolute on`);
+the Force Empty setting (`... force_empty on`) lets a world pour try a target
+that is neither empty nor already fluid, and a pour that places nothing never
+drains the tank.
+
+The screen, the other 11 modules, the other 8 upgrades and smart filters are
+not ported yet — see `notes.md`.
 
 ### Modules from another mod
 
@@ -176,7 +216,7 @@ extruder Mk1 and the vacuum module) and is not in the tag is
 refused (`Unknown module '…'`).
 
 The tag is a data file (`data/modularrouters/tags/item/modules.json`). At SDK
-pin `0a875da` a content mod may only write its own namespace (plus `minecraft`
+pin `7ec3f5b` a content mod may only write its own namespace (plus `minecraft`
 and `c` tags), so another mod's module item joins the tag through a world data
 pack or by being part of the same game content — not through that mod's own
 `.hmod`.
@@ -204,5 +244,4 @@ cargo horizon-mod fits modularrouters.hmod --build nightly
 tools/e2e.sh                                   # needs GAME=<launcher-built client>
 ```
 
-Licence: MIT (see `LICENSE`). Local-only until the campaign's maintainer approves
-publishing.
+Licence: MIT (see `LICENSE`), published in the Horizon mod registry.

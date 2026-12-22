@@ -19,12 +19,15 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, OnceLock};
 
 use mod_api::{
-    BlockEntityPart, BlockEntityTickEvent, BlockEntityTicksEvent, BlockKey, BlockPart,
-    BlockSignalEvent, BlockState, BlockUpdateFlags, Capability, Command, CommandArgumentValue,
-    Compound, Direction, ENERGY, EnergyHandler, FLUIDS, Flow, FluidResource, FluidStack, GameMode,
-    Hand, Host, HostBlockStates, HostSide, HostTransaction, ITEMS, Identifier, IsSignalSourceEvent,
-    ItemKey, ItemResource, ItemStack, LevelHost, LevelRef, ModContainer, NeighbourUpdate,
-    PlayerRef, Registrar, ResourceHandler, RightClickBlockEvent, RunModCommandEvent, ServerHost,
+    ActionOutcome, BlockDropsEvent, BlockEntityPart, BlockEntityTickEvent, BlockEntityTicksEvent,
+    BlockEntityUpdateTagEvent, BlockHit, BlockKey, BlockPart, BlockShapeKind, BlockSignalEvent,
+    BlockState, BlockUpdateFlags, Capability, Command, CommandArgumentValue, Compound, Direction,
+    ENERGY, EnergyHandler, EquipmentSlot, ExplosionResistanceEvent, FLUIDS, Flow, FluidResource,
+    FluidStack, GameMode, Hand, Host, HostBlockStates, HostSide, HostTransaction, ITEM_ENERGY,
+    ITEM_FLUIDS, ITEMS, Identifier, IsSignalSourceEvent, ItemKey, ItemPart, ItemResource,
+    ItemStack, LevelHost, LevelRef, LightEmissionEvent, ModContainer, NeighbourUpdate,
+    OnBlockPlacedByEvent, PlayerAction, PlayerActionSetup, PlayerBreakSpeedEvent, PlayerRef,
+    Registrar, ResourceHandler, RightClickBlockEvent, RunModCommandEvent, ServerHost,
     StateForPlacementEvent, Tag, Text, Transaction,
 };
 
@@ -32,16 +35,21 @@ use crate::runtime::{
     AUGMENT_SLOTS, Augment, AugmentKind, Augments, BUFFER_SLOTS, Break, DEFAULT_PICKAXE,
     DISTRIBUTOR_MAX_TARGETS, Detector, DistributionStrategy, Distributor, Dropped,
     EXTRUDER1_BASE_RANGE, EXTRUDER2_BASE_RANGE, EXTRUDER2_TEMPLATE_SLOTS, Emission, EnergyStore,
-    FACE_COUNT, FACE_NAMES, Face, Facing, Filter, Flinger, FluidSettings, FluidStore,
-    MAX_FILTER_ITEMS, MODULE_SLOTS, MatchType, Module, ModuleKind, PlayerSection, PlayerSettings,
-    Pos, Relative, Slot, Stack, Target, TemplateSlot, UPGRADE_SLOTS, Upgrade, UpgradeKind,
-    Upgrades, VacuumOp, break_allowed, break_decision, buffer_after_pull, buffer_after_send,
-    detector_emissions, distributor_choice, drop_point, emission_signal, energy_capacity,
-    extruder_break_offset, extruder_place_offset, extruder_should_extend, extruder2_template,
-    face_of_normal, facing_for_placement, facing_of_state, fling_velocity, in_range,
-    is_operation_tick, items_per_operation, opposite_face, parse_pos, phase_of, pick_drop,
-    pick_place, pick_pull, pick_send, pick_void, plan_player_insert, scan_positions, send_quota,
-    side_towards, step, tick_rate, tool_tier, uuid_from_text, uuid_text, vacuum_box, vacuum_centre,
+    FACE_COUNT, FACE_NAMES, Face, Facing, Filter, FilterEntry, Flinger, FluidSettings, FluidStore,
+    InspectionValues, MAX_FILTER_ITEMS, MODULE_SLOTS, MatchType, Module, ModuleKind,
+    PickupDelayRule, PlayerSection, PlayerSettings, Pos, RedstoneBehaviour, Relative, Slot,
+    SmartFilter, Stack, Target, TemplateSlot, UPGRADE_SLOTS, Upgrade, UpgradeKind, Upgrades,
+    VacuumOp, activator_accepts, activator_target, break_allowed, break_decision,
+    buffer_after_pull, buffer_after_send, camouflage_state, detector_emissions, distributor_choice,
+    drop_point, emission_signal, energy_capacity, extruder_break_offset, extruder_place_offset,
+    extruder_should_extend, extruder2_template, face_of_normal, facing_for_placement,
+    facing_of_state, fling_velocity, in_range, is_operation_tick, items_per_operation,
+    mimicked_break_speed, mimicked_explosion_resistance, mimicked_light, opposite_face, parse_pos,
+    phase_of, pick_creative, pick_drop, pick_place, pick_pull, pick_send, pick_void,
+    plan_player_insert, push_velocity, regulated_measure, regulation_allows,
+    router_energy_should_run, router_should_run, scan_passes, scan_positions, send_quota,
+    side_towards, split_count, step, tick_rate, tool_tier, uuid_from_text, uuid_text, vacuum_box,
+    vacuum_centre, world_pour_target,
 };
 
 /// The router block (and its item).
@@ -106,6 +114,37 @@ const DIST_PULLING: &str = "pulling";
 /// module, reset whenever the router recompiles; this port saves it, so the
 /// scan resumes where the last operation left it.
 const MODULE_DIST_NEXT: &str = "DistNext";
+/// The Creative Module's round-robin cursor inside its entry
+/// (`CompiledCreativeModule.pos`): upstream holds it in the compiled module;
+/// this port saves it, so the walk over the saved filter stacks resumes where
+/// the last operation left it.
+const MODULE_CREATIVE_NEXT: &str = "CreativeNext";
+/// The Filter Round Robin cursor inside the module's entry (`Filter.rrCounter`,
+/// upstream's `RR_COUNTER` data component on the module stack): the filter entry
+/// the next operation matches. Written only when it is not the default of zero.
+const MODULE_RR_COUNTER: &str = "RrCounter";
+/// The XP an XP Vacuum has taken but not yet turned into bottles inside the
+/// module's entry (`CompiledVacuumModule.xpBuffered`): upstream holds it in the
+/// compiled module and loses it on recompile; this port saves it, so the points
+/// survive a reload. Written only when it is not zero.
+const MODULE_XP_BUFFER: &str = "XpBuffer";
+/// The module's saved redstone mode (`ModuleSettings.redstoneBehaviour`):
+/// upstream keeps it in the module stack's common-settings component; this port
+/// keeps the module's settings in the router's save, so it rides beside them.
+/// Written only when it is not the default ALWAYS.
+const MODULE_REDSTONE: &str = "Redstone";
+/// The router's incoming signal at the previous operation (`lastPower` upstream,
+/// a transient field there): what a rising edge is measured against, so a PULSE
+/// module runs once per edge. This port's only state is the block entity's saved
+/// compound, so it is saved here; upstream resets it on load.
+const KEY_LAST_POWER: &str = "LastPower";
+/// The router's own saved redstone mode (`ModularRouterBlockEntity.NBT_REDSTONE_MODE`,
+/// a top-level key of its compound, written only when not ALWAYS upstream): the
+/// router screen's redstone button, which gates the whole operation tick. The
+/// lower-case serialized names are the ones a module's mode and the item's
+/// `saved_redstone` component use; an absent or unknown name reads ALWAYS, as
+/// `RedstoneBehaviour.forValue` does.
+const KEY_REDSTONE_MODE: &str = "Redstone";
 /// A player module's two settings and bound owner inside its `Modules`
 /// entry: upstream keeps them in the module item's `PLAYER_SETTINGS` and
 /// `OWNER` components; this port keeps them beside `dir` and `filter` as
@@ -120,9 +159,27 @@ const PLAYER_SECTION: &str = "section";
 const MODULE_FLUID: &str = "Fluid";
 const FLUID_DIRECTION: &str = "direction";
 const FLUID_MAX: &str = "max";
+/// `FluidModuleSettings.force_empty`: the world pour skips its target check.
+const FLUID_FORCE_EMPTY: &str = "force_empty";
+/// `FluidModuleSettings.regulate_absolute`: the Regulator augment's amount is
+/// mB, not a percentage.
+const FLUID_REGULATE_ABSOLUTE: &str = "regulate_absolute";
 /// The item tag upstream refuses to move into or out of a player inventory
 /// (`CompiledPlayerModule.isItemBlacklisted`); the jar ships it empty.
 const PLAYER_BLACKLIST_TAG: &str = "modularrouters:player_module_blacklist";
+/// The item tag (`CompiledActivatorModule`'s `ACTIVATOR_BLACKLIST`) whose
+/// items an Activator never uses; the jar ships one optional entry.
+const ACTIVATOR_BLACKLIST_TAG: &str = "modularrouters:activator_blacklist";
+/// The Activator's fake player: one fixed identity for the
+/// `player_perform_action_scoped` actor (the pin's own machine actor is
+/// found-or-created by UUID the same way), created for one operation and
+/// removed again — upstream keeps one fake player per router instead.
+const ACTIVATOR_UUID: u128 = 0x4d4f_4455_4c41_5252_4f55_5445_5231;
+/// The fake player's name: at the pin `fake_player` refuses names outside
+/// `valid_name` (1–16 printable chars, `lan/conn.rs`), so the actor stays
+/// within the vanilla 16-char cap (run 49704029237 diagnosed `None` here
+/// for the 24-char "ModularRoutersActivator").
+const ACTIVATOR_ACTOR: &str = "ModularActivator";
 const TARGET_X: &str = "x";
 const TARGET_Y: &str = "y";
 const TARGET_Z: &str = "z";
@@ -175,6 +232,20 @@ const TEMPLATE_FRAME: &str = "modularrouters:template_frame";
 const FRAME_CAMOUFLAGE: &str = "CamouflageName";
 const FRAME_MIMIC: &str = "Mimic";
 const CAMO_NAME: &str = "Name";
+const CAMO_PROPERTIES: &str = "Properties";
+
+/// The save key a smart filter's entries ride under inside its filter entry:
+/// the filter's own kind, so a save reads as the filter it is (`regex` for the
+/// Regex Filter, `mods` for the Mod Filter).
+fn smart_key(smart: &SmartFilter) -> &'static str {
+    match smart {
+        SmartFilter::Regex(_) => "regex",
+        SmartFilter::Mod(_) => "mods",
+        SmartFilter::Bulk(_) => "bulk",
+        SmartFilter::Tag { .. } => "tags",
+        SmartFilter::Inspection { .. } => "inspection",
+    }
+}
 
 /// The component id a targeted module carries its selected block in, for
 /// `Hooks::component_types` to register.
@@ -211,8 +282,10 @@ const UPGRADE_TAG: &str = "modularrouters:upgrades";
 /// behaviour here; a tagged augment it does not run is carried one per slot and
 /// stays inert.
 const AUGMENT_TAG: &str = "modularrouters:augments";
-/// A block a sender's scan counts as passable: the three airs. Upstream also
-/// sends through any non-solid-render block (glass, torches, water) — a gap.
+/// The three airs: the fallback passable set for a sender's scan on a host
+/// with no resolved block-state tables. The scan itself passes through
+/// anything that is not solid-render (`CompiledSenderModule1.isPassable`),
+/// so this set only decides when `is_solid_render` cannot answer.
 const AIRS: [&str; 3] = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"];
 
 // ---------------------------------------------------------------------------
@@ -328,6 +401,250 @@ impl BlockEntityPart for RouterEntity {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The template frame's mimicked properties
+// ---------------------------------------------------------------------------
+
+/// `TemplateFrameBlockEntity`'s saved camouflage as the frame answers it: the
+/// `Mimic` flag and the camouflage state's own light, explosion resistance and
+/// destroy time, measured from the game's state registry.
+#[derive(Clone, Copy, PartialEq)]
+struct MimicFacts {
+    extended: bool,
+    camouflage: Option<BlockState>,
+    light: u8,
+    resistance: f32,
+    hardness: f32,
+}
+
+/// One frame's facts by (dimension, position). The block-property hooks that
+/// only get a `LevelHost` cannot read the block entity, so `light_emission`
+/// (which gets a `Host`, and is asked for every `dynamic_light` cell as its
+/// chunk comes in and after every `check_light`) publishes them here - the
+/// cache the Router's detector emission keeps the same way.
+type FrameCache = HashMap<(String, Pos), MimicFacts>;
+
+static FRAME_FACTS: OnceLock<Mutex<FrameCache>> = OnceLock::new();
+
+fn frame_facts() -> &'static Mutex<FrameCache> {
+    FRAME_FACTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Record one frame's facts.
+fn publish_frame(dimension: &str, pos: Pos, facts: MimicFacts) {
+    frame_facts()
+        .lock()
+        .expect("the frame cache is never held across a panic")
+        .insert((dimension.to_string(), pos), facts);
+}
+
+/// A frame's published facts.
+fn frame_at(dimension: &str, pos: Pos) -> Option<MimicFacts> {
+    frame_facts()
+        .lock()
+        .expect("the frame cache is never held across a panic")
+        .get(&(dimension.to_string(), pos))
+        .copied()
+}
+
+/// Whether `state` is the template frame block's: `state_block` is a
+/// `LevelHost` read, so a hook that only gets a `Host` compares against the
+/// block's default state (the frame declares one state).
+fn is_template_frame(host: &dyn Host, state: BlockState) -> bool {
+    host.block_key(TEMPLATE_FRAME)
+        .and_then(|block| host.block_state_default(block))
+        .is_some_and(|default| default == state)
+}
+
+/// The camouflage state a frame's saved data names: upstream writes
+/// `CamouflageName` as `NbtUtils.writeBlockState`, a `Name` string plus a
+/// `Properties` compound, and the game resolves the whole state string.
+fn camouflage_of(host: &dyn Host, data: &Compound) -> Option<BlockState> {
+    let Some(Tag::Compound(camo)) = data.get(&FRAME_CAMOUFLAGE.into()) else {
+        return None;
+    };
+    let name = match camo.get(&CAMO_NAME.into()) {
+        Some(Tag::String(name)) => name.to_string_lossy(),
+        _ => return None,
+    };
+    let properties: Vec<(String, String)> = match camo.get(&CAMO_PROPERTIES.into()) {
+        Some(Tag::Compound(saved)) => saved
+            .iter()
+            .filter_map(|(key, value)| match value {
+                Tag::String(value) => Some((key.to_string_lossy(), value.to_string_lossy())),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    host.block_state_id(&camouflage_state(&name, &properties))
+}
+
+/// The facts a frame's saved compound stands for.
+fn facts_of(host: &dyn Host, data: &Compound) -> MimicFacts {
+    let extended = matches!(data.get(&FRAME_MIMIC.into()), Some(Tag::Byte(1)));
+    let Some(camouflage) = camouflage_of(host, data) else {
+        return MimicFacts {
+            extended,
+            camouflage: None,
+            light: 0,
+            resistance: 0.0,
+            hardness: 0.0,
+        };
+    };
+    let states = host.block_states();
+    MimicFacts {
+        extended,
+        camouflage: Some(camouflage),
+        light: states.light_emission(camouflage).unwrap_or(0),
+        resistance: states.explosion_resistance(camouflage).unwrap_or(0.0),
+        hardness: states.destroy_speed(camouflage).unwrap_or(0.0),
+    }
+}
+
+/// The template frame block's Part: the properties upstream's
+/// `CamouflageableBlock` overrides answer from the frame's saved camouflage.
+struct Frame;
+
+#[mod_api::horizon_part]
+impl BlockPart for Frame {
+    /// `CamouflageableBlock.getLightEmission`: the camouflage's own light while
+    /// the frame is extended-mimicking (the frame's block row declares
+    /// `dynamic_light`). Also the point that publishes the facts for the hooks
+    /// that only get a `LevelHost`.
+    fn light_emission(&self, host: &dyn Host, event: &mut LightEmissionEvent) -> Option<u8> {
+        if !is_template_frame(host, event.state) {
+            return None;
+        }
+        let dimension = event.dimension.key().id().to_string();
+        let pos = [event.pos.x, event.pos.y, event.pos.z];
+        let level = host.level(&dimension)?;
+        let entity = host.block_entity(level, pos)?;
+        let data = entity.data(host)?;
+        let facts = facts_of(host, &data);
+        publish_frame(&dimension, pos, facts);
+        Some(mimicked_light(facts.extended, facts.light))
+    }
+
+    /// `CamouflageableBlock.getExplosionResistance`: the camouflage block's
+    /// resistance while extended-mimicking.
+    fn explosion_resistance(
+        &self,
+        level: &dyn LevelHost,
+        event: &mut ExplosionResistanceEvent<'_>,
+    ) -> Option<f32> {
+        if level.state_block(event.state) != Some(TEMPLATE_FRAME) {
+            return None;
+        }
+        let pos = [event.pos.x, event.pos.y, event.pos.z];
+        let facts = frame_at(event.explosion.dimension, pos)?;
+        mimicked_explosion_resistance(facts.extended, facts.resistance)
+    }
+
+    /// `CamouflageableBlock.isSignalSource` is true for a frame whatever it
+    /// camouflages, so redstone wire beside it connects.
+    fn is_signal_source(&self, level: &dyn LevelHost, event: &mut IsSignalSourceEvent) {
+        if level.state_block(event.state) == Some(TEMPLATE_FRAME) {
+            event.source = true;
+        }
+    }
+}
+
+/// The template frame block entity's Part: what a client's copy of the frame
+/// needs. A mod block entity sends no update tag of its own, so without this the
+/// client's copy has neither `Mimic` nor `CamouflageName` and its light engine
+/// (and its break-speed prediction) answers as for a plain frame.
+struct FrameEntity;
+
+#[mod_api::horizon_part]
+impl BlockPart for FrameEntity {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for FrameEntity {
+    /// `TemplateFrameBlockEntity.getUpdateTag`: the camouflage and the mimic
+    /// flag, the two fields the client's light and break-speed answers read.
+    fn block_entity_update_tag(
+        &self,
+        event: &mut BlockEntityUpdateTagEvent<'_>,
+    ) -> Option<Compound> {
+        let mut tag = Compound::new();
+        for key in [FRAME_MIMIC, FRAME_CAMOUFLAGE] {
+            if let Some(value) = event.entity.nbt.get(&key.into()) {
+                tag.insert(key.into(), value.clone());
+            }
+        }
+        Some(tag)
+    }
+}
+
+/// `MiscEventHandler.onDigSpeedCheck`: a template frame whose camouflage is
+/// set and extended-mimicking takes the player's dig speed for the camouflage,
+/// so its destroy progress is the camouflage's. The speed is the frame's own
+/// for the same tool, scaled by the two hardnesses: progress is
+/// speed / hardness, and one tool mines both blocks at the same speed when it
+/// can harvest them.
+pub(crate) fn player_break_speed(host: HostSide<'_>, event: &mut PlayerBreakSpeedEvent) -> Flow {
+    let host: &dyn Host = match host {
+        HostSide::Server(host) => &*host,
+        HostSide::Client(host) => &*host,
+    };
+    let Some(entity) = host.entity(event.player) else {
+        return Flow::Continue;
+    };
+    let Some(level) = entity.level(host) else {
+        return Flow::Continue;
+    };
+    // The event names the game's numeric state; the frame's own state is read
+    // back as the vocabulary value and is the only one this hook answers.
+    let Some(state) = level.block_state(host, event.pos) else {
+        return Flow::Continue;
+    };
+    if !is_template_frame(host, state) {
+        return Flow::Continue;
+    }
+    let Some(frame) = host.block_entity(level, event.pos) else {
+        return Flow::Continue;
+    };
+    let Some(data) = frame.data(host) else {
+        return Flow::Continue;
+    };
+    let facts = facts_of(host, &data);
+    if !facts.extended {
+        return Flow::Continue;
+    }
+    let Some(camouflage) = facts.camouflage else {
+        return Flow::Continue;
+    };
+    let Some(frame_hardness) = host.block_states().destroy_speed(state) else {
+        return Flow::Continue;
+    };
+    // Vanilla's harvest divisor: 30 for a block the tool can harvest, 100
+    // for one it cannot (`hasCorrectToolForDrops`). The frame requires no
+    // tool, so its own is 30; the camouflage's is the game's answer for the
+    // held stack.
+    let tool = host
+        .living(entity)
+        .and_then(|living| living.equipment(host, EquipmentSlot::MainHand));
+    let requires = host
+        .block_states()
+        .requires_correct_tool(camouflage)
+        .unwrap_or(false);
+    let correct = tool
+        .as_ref()
+        .and_then(|tool| {
+            host.block_states()
+                .is_correct_tool_for_drops(camouflage, tool)
+        })
+        .unwrap_or(false);
+    event.new_speed = mimicked_break_speed(
+        event.original_speed,
+        frame_hardness,
+        facts.hardness,
+        requires && !correct,
+    );
+    Flow::Continue
+}
+
 /// A router's FE buffer as an [`EnergyHandler`]: the router's own saved store,
 /// sized by its installed Energy Upgrades (50,000 FE and 1,000 FE per router
 /// tick each). Stateless apart from where the router stands: every call reads
@@ -339,14 +656,29 @@ struct RouterEnergy {
     pos: Pos,
 }
 
+/// What one read of a router's save answers the FE handler: the store and
+/// Energy Upgrade count, plus the two redstone inputs the buffer's transfer
+/// gate reads (the router's own saved mode and the arm extension its power
+/// walk skips).
+struct RouterEnergyView {
+    store: EnergyStore,
+    upgrades: u32,
+    mode: RedstoneBehaviour,
+    extension: [i32; FACE_COUNT],
+}
+
 impl RouterEnergy {
-    /// The router's store and Energy Upgrade count as its save stands, or
+    /// The router's store, upgrades and redstone inputs as its save stands, or
     /// `None` when no router stands here any more.
-    fn view(&self, host: &dyn Host) -> Option<(EnergyStore, u32)> {
+    fn view(&self, host: &dyn Host) -> Option<RouterEnergyView> {
         let entity = host.block_entity(self.level, self.pos)?;
         let data = entity.data(host)?;
-        let upgrades = read_upgrades(&data).energy();
-        Some((read_energy_store(&data), upgrades))
+        Some(RouterEnergyView {
+            store: read_energy_store(&data),
+            upgrades: read_upgrades(&data).energy(),
+            mode: read_router_redstone(&data),
+            extension: read_extension(&data),
+        })
     }
 
     /// Write a store back through the block entity's transactional merge.
@@ -358,6 +690,16 @@ impl RouterEnergy {
         write_energy_store(&mut patch, store);
         entity.merge_data(host, patch).unwrap_or(false)
     }
+
+    /// `RouterEnergyBuffer.receiveEnergy`/`extractEnergy`:
+    /// `getRedstoneBehaviour().shouldRun(getRedstonePower() > 0, false)`.
+    /// The handler has no tick view, so the signal is the same six-face walk
+    /// the operation tick reads ([`router_power`]) over the extension the save
+    /// carries (upstream's `getExtensionData` is the same saved source).
+    fn transfer_allowed(&self, host: &dyn Host, view: &RouterEnergyView) -> bool {
+        let signal = router_power(host, self.level, self.pos, &view.extension);
+        router_energy_should_run(view.mode, signal)
+    }
 }
 
 impl EnergyHandler for RouterEnergy {
@@ -365,33 +707,43 @@ impl EnergyHandler for RouterEnergy {
     /// capacity does not show.
     fn amount(&self, host: &mut dyn ServerHost) -> u32 {
         self.view(&*host)
-            .map_or(0, |(store, upgrades)| store.amount(upgrades))
+            .map_or(0, |view| view.store.amount(view.upgrades))
     }
 
     /// 50,000 FE per Energy Upgrade installed.
     fn capacity(&self, host: &mut dyn ServerHost) -> u32 {
         self.view(&*host)
-            .map_or(0, |(_, upgrades)| energy_capacity(upgrades))
+            .map_or(0, |view| energy_capacity(view.upgrades))
     }
 
-    /// `receiveEnergy`: at most the room and 1,000 FE per Energy Upgrade.
+    /// `receiveEnergy`: at most the room and 1,000 FE per Energy Upgrade, and
+    /// nothing at all while the router's redstone mode is unsatisfied.
     fn insert(&self, host: &mut dyn ServerHost, _tx: &Transaction, amount: u32) -> u32 {
-        let Some((mut store, upgrades)) = self.view(&*host) else {
+        let Some(view) = self.view(&*host) else {
             return 0;
         };
-        let moved = store.insert(upgrades, amount);
+        if !self.transfer_allowed(&*host, &view) {
+            return 0;
+        }
+        let mut store = view.store;
+        let moved = store.insert(view.upgrades, amount);
         if moved == 0 || !self.write(host, &store) {
             return 0;
         }
         moved
     }
 
-    /// `extractEnergy`: at most the visible charge and the transfer rate.
+    /// `extractEnergy`: at most the visible charge and the transfer rate, and
+    /// nothing at all while the router's redstone mode is unsatisfied.
     fn extract(&self, host: &mut dyn ServerHost, _tx: &Transaction, amount: u32) -> u32 {
-        let Some((mut store, upgrades)) = self.view(&*host) else {
+        let Some(view) = self.view(&*host) else {
             return 0;
         };
-        let moved = store.extract(upgrades, amount);
+        if !self.transfer_allowed(&*host, &view) {
+            return 0;
+        }
+        let mut store = view.store;
+        let moved = store.extract(view.upgrades, amount);
         if moved == 0 || !self.write(host, &store) {
             return 0;
         }
@@ -529,6 +881,9 @@ fn fluid_id_of(host: &dyn Host, resource: &FluidResource) -> Option<String> {
 /// facing, a tick and the per-tick module run.
 pub(crate) fn declare(r: &mut dyn Registrar) {
     let router = r.block_key(ROUTER);
+    let router_item = r.item_key(ROUTER);
+    let _ = ROUTER_ITEM.set(router_item);
+    r.item_part(router_item, RouterItemPart);
     let kind = r
         .block_entity_type("modular_router")
         .blocks(&["modular_router"])
@@ -568,9 +923,17 @@ pub(crate) fn declare(r: &mut dyn Registrar) {
     // The template frame an Extruder Mk2 puts out: its block entity holds the
     // camouflage state, and nothing ticks it (upstream's frame BE has no
     // ticker either — the router writes it when it places the frame).
-    r.block_entity_type("template_frame")
+    let frame = r.block_key(TEMPLATE_FRAME);
+    r.block_part(frame, Frame);
+    let frame_kind = r
+        .block_entity_type("template_frame")
         .blocks(&["template_frame"])
         .build();
+    let attached = r.block_entity_part(&frame_kind, FrameEntity);
+    debug_assert!(
+        attached.is_ok(),
+        "the frame part attaches once: {attached:?}"
+    );
 }
 
 /// The buffer is the block's item container on all six sides, as upstream
@@ -873,19 +1236,28 @@ fn write_player(entry: &mut Compound, settings: PlayerSettings, owner: Option<u1
     entry.insert(MODULE_PLAYER.into(), Tag::Compound(player));
 }
 
-/// A fluid module's saved settings (`FluidModuleSettings`): the direction
-/// and cap inside its `Fluid` compound. An entry with no compound reads as
-/// the default (to_router, no cap).
+/// A fluid module's saved settings (`FluidModuleSettings`): the direction,
+/// cap and two screen flags inside its `Fluid` compound. Each field defaults
+/// on its own, as upstream's record codec does; an entry with no compound
+/// reads as the default (to_router, no cap, neither flag).
 fn read_fluid_settings(entry: &Compound) -> FluidSettings {
     let Some(Tag::Compound(settings)) = entry.get(&MODULE_FLUID.into()) else {
         return FluidSettings::DEFAULT;
     };
-    match string(settings, FLUID_DIRECTION)
-        .and_then(|direction| FluidSettings::from_name(&direction))
-    {
-        Some(parsed) => FluidSettings::new(parsed.to_router, count(settings, FLUID_MAX)),
-        None => FluidSettings::DEFAULT,
-    }
+    let to_router = match string(settings, FLUID_DIRECTION) {
+        Some(direction) => match FluidSettings::from_name(&direction) {
+            Some(parsed) => parsed.to_router,
+            None => return FluidSettings::DEFAULT,
+        },
+        None => true,
+    };
+    FluidSettings::new(to_router, count(settings, FLUID_MAX)).with_flags(
+        matches!(settings.get(&FLUID_FORCE_EMPTY.into()), Some(Tag::Byte(1))),
+        matches!(
+            settings.get(&FLUID_REGULATE_ABSOLUTE.into()),
+            Some(Tag::Byte(1))
+        ),
+    )
 }
 
 /// Write a fluid module's settings into its saved entry.
@@ -899,6 +1271,10 @@ fn write_fluid_settings(entry: &mut Compound, settings: FluidSettings) {
         FLUID_MAX.into(),
         Tag::Int(i32::try_from(settings.max_transfer_setting).unwrap_or(i32::MAX)),
     );
+    let force_empty = if settings.force_empty { 1 } else { 0 };
+    let regulate_absolute = if settings.regulate_absolute { 1 } else { 0 };
+    fluid.insert(FLUID_FORCE_EMPTY.into(), Tag::Byte(force_empty));
+    fluid.insert(FLUID_REGULATE_ABSOLUTE.into(), Tag::Byte(regulate_absolute));
     entry.insert(MODULE_FLUID.into(), Tag::Compound(fluid));
 }
 
@@ -989,16 +1365,47 @@ fn read_modules(nbt: &Compound) -> Vec<Module> {
                 Some(Tag::List(items)) => items
                     .iter()
                     .filter_map(|item| match item {
-                        Tag::String(item) => Some(item.to_string_lossy()),
+                        // A count-1 entry is the plain id an older save wrote;
+                        // a raw stack is `{item, count}` (the Creative Module).
+                        Tag::String(item) => Some(FilterEntry::new(&item.to_string_lossy(), 1)),
+                        Tag::Compound(stack) => {
+                            let item = string(stack, "item")?;
+                            match SmartFilter::of(&item) {
+                                // A smart filter entry saves its payload under
+                                // its own key (`regex`, `mods`).
+                                Some(mut smart) => {
+                                    if let Some(Tag::List(saved)) =
+                                        stack.get(&smart_key(&smart).into())
+                                    {
+                                        for entry in saved {
+                                            if let Tag::String(text) = entry {
+                                                smart.add(&text.to_string_lossy());
+                                            }
+                                        }
+                                    }
+                                    // The Inspection Filter's join mode rides
+                                    // beside its comparison list; every other
+                                    // kind ignores it.
+                                    if let Some(Tag::Byte(all)) = stack.get(&"match_all".into()) {
+                                        smart.set_match_all(*all != 0);
+                                    }
+                                    Some(FilterEntry::smart(&item, smart))
+                                }
+                                None => Some(FilterEntry::new(&item, count(stack, "count"))),
+                            }
+                        }
                         _ => None,
                     })
                     .collect(),
                 _ => Vec::new(),
             };
             let (player_settings, player_owner) = read_player(entry);
-            let mut module = Module::new(kind, direction, Filter::new(whitelist, items))
+            let mut module = Module::new(kind, direction, Filter::stacks(whitelist, items))
                 .with_player(player_settings, player_owner)
                 .with_regulation(count(entry, MODULE_REGULATE))
+                .with_redstone(RedstoneBehaviour::of(
+                    &string(entry, MODULE_REDSTONE).unwrap_or_default(),
+                ))
                 .with_flinger(read_flinger(entry))
                 .with_breaker(read_breaker(entry))
                 .with_detector(read_detector(entry))
@@ -1009,11 +1416,21 @@ fn read_modules(nbt: &Compound) -> Vec<Module> {
             module.set_dist_next(
                 usize::try_from(count(entry, MODULE_DIST_NEXT)).unwrap_or(usize::MAX),
             );
+            module.set_creative_next(
+                usize::try_from(count(entry, MODULE_CREATIVE_NEXT)).unwrap_or(usize::MAX),
+            );
             let module = match read_target(entry) {
                 Some(target) => module.with_target(target),
                 None => module,
             };
-            Some(module.with_augments(read_augments(entry)))
+            let mut module = module.with_augments(read_augments(entry));
+            // The Filter Round Robin cursor, read after the augments so it
+            // normalises against the entry list they switch on.
+            module.filter.set_rr_counter(
+                usize::try_from(count(entry, MODULE_RR_COUNTER)).unwrap_or(usize::MAX),
+            );
+            module.set_xp_buffer(count(entry, MODULE_XP_BUFFER));
+            Some(module)
         })
         .collect()
 }
@@ -1036,15 +1453,53 @@ fn write_modules(nbt: &mut Compound, modules: &[Module]) {
             );
             let items: Vec<Tag> = module
                 .filter
-                .items()
+                .entries()
                 .iter()
-                .map(|item| Tag::String(item.as_str().into()))
+                .map(|stack| {
+                    // A smart filter saves its payload beside its id; a plain
+                    // count-1 entry keeps the plain id an older save wrote,
+                    // and a raw stack is `{item, count}` (the Creative Module).
+                    if let Some(smart) = stack.smart_filter() {
+                        let mut saved = Compound::new();
+                        saved.insert("item".into(), Tag::String(stack.item.as_str().into()));
+                        let entries: Vec<Tag> = smart
+                            .entries()
+                            .iter()
+                            .map(|entry| Tag::String(entry.as_str().into()))
+                            .collect();
+                        saved.insert(smart_key(smart).into(), Tag::List(entries));
+                        // An Inspection Filter's join mode is saved beside
+                        // its comparisons (upstream's `ComparisonList.matchAll`).
+                        if matches!(smart, SmartFilter::Inspection { .. }) {
+                            saved
+                                .insert("match_all".into(), Tag::Byte(i8::from(smart.match_all())));
+                        }
+                        return Tag::Compound(saved);
+                    }
+                    if stack.count == 1 {
+                        Tag::String(stack.item.as_str().into())
+                    } else {
+                        let mut saved = Compound::new();
+                        saved.insert("item".into(), Tag::String(stack.item.as_str().into()));
+                        saved.insert(
+                            "count".into(),
+                            Tag::Int(i32::try_from(stack.count).unwrap_or(i32::MAX)),
+                        );
+                        Tag::Compound(saved)
+                    }
+                })
                 .collect();
             entry.insert(MODULE_FILTER.into(), Tag::List(items));
             if module.regulation() > 0 {
                 entry.insert(
                     MODULE_REGULATE.into(),
                     Tag::Int(i32::try_from(module.regulation()).unwrap_or(i32::MAX)),
+                );
+            }
+            if module.redstone() != RedstoneBehaviour::Always {
+                entry.insert(
+                    MODULE_REDSTONE.into(),
+                    Tag::String(module.redstone().name().into()),
                 );
             }
             if matches!(module.kind, ModuleKind::Flinger) {
@@ -1083,6 +1538,24 @@ fn write_modules(nbt: &mut Compound, modules: &[Module]) {
                         Tag::Int(i32::try_from(module.dist_next()).unwrap_or(i32::MAX)),
                     );
                 }
+            }
+            if module.creative_next() != 0 {
+                entry.insert(
+                    MODULE_CREATIVE_NEXT.into(),
+                    Tag::Int(i32::try_from(module.creative_next()).unwrap_or(i32::MAX)),
+                );
+            }
+            if module.filter.rr_counter() != 0 {
+                entry.insert(
+                    MODULE_RR_COUNTER.into(),
+                    Tag::Int(i32::try_from(module.filter.rr_counter()).unwrap_or(i32::MAX)),
+                );
+            }
+            if module.xp_buffer() != 0 {
+                entry.insert(
+                    MODULE_XP_BUFFER.into(),
+                    Tag::Int(i32::try_from(module.xp_buffer()).unwrap_or(i32::MAX)),
+                );
             }
             if matches!(module.kind, ModuleKind::Player) {
                 write_player(&mut entry, module.player_settings(), module.player_owner());
@@ -1193,6 +1666,15 @@ fn write_upgrades(nbt: &mut Compound, upgrades: &Upgrades) {
     nbt.insert(KEY_UPGRADES.into(), Tag::List(entries));
 }
 
+/// The router's own redstone mode as its save carries it (`Redstone` at the
+/// top level): an absent or unknown name is ALWAYS, as `forValue` reads it.
+fn read_router_redstone(nbt: &Compound) -> RedstoneBehaviour {
+    let Some(name) = string(nbt, KEY_REDSTONE_MODE) else {
+        return RedstoneBehaviour::Always;
+    };
+    RedstoneBehaviour::of(&name)
+}
+
 /// The router's FE store as its save carries it (`RouterEnergyBuffer`'s
 /// `Energy`/`Excess`), before any capacity is applied. A missing or negative
 /// field is zero.
@@ -1262,6 +1744,121 @@ fn write_extension(nbt: &mut Compound, extension: &[i32; FACE_COUNT]) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The router's saved contents on its item
+// ---------------------------------------------------------------------------
+
+/// Vanilla's component for a block entity's saved data: `BlockItem`'s
+/// `updateCustomBlockEntityTag` merges it into the new block entity when the
+/// item is placed.
+const BLOCK_ENTITY_DATA: &str = "minecraft:block_entity_data";
+
+/// The router block entity type's registry id. A `minecraft:block_entity_data`
+/// payload is loaded only when its `id` names the block entity it is placed as
+/// (`TypedEntityData.loadInto`), so the carried compound is tagged with it.
+const ROUTER_TYPE: &str = "modularrouters:modular_router";
+
+/// The router's item, resolved in [`declare`]: `block_drops` has no game host
+/// to resolve it from.
+static ROUTER_ITEM: OnceLock<ItemKey> = OnceLock::new();
+
+/// The component patch a broken router's item carries: its whole saved
+/// compound under vanilla's `minecraft:block_entity_data`, tagged with the
+/// block entity type. Upstream's loot table copies the module, upgrade and
+/// redstone components and drops the buffer separately; this port carries the
+/// one compound the pin's placement applies, buffer included.
+fn router_patch(saved: &Compound) -> Compound {
+    let mut payload = saved.clone();
+    payload.insert("id".into(), Tag::String(ROUTER_TYPE.into()));
+    let mut patch = Compound::new();
+    patch.insert(BLOCK_ENTITY_DATA.into(), Tag::Compound(payload));
+    patch
+}
+
+/// `BlockDropsEvent`: a broken router keeps its saved contents on its item.
+pub(crate) fn block_drops(level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) -> Flow {
+    if level.state_block(event.state) != Some(ROUTER) {
+        return Flow::Continue;
+    }
+    let Some(entity) = event.block_entity else {
+        return Flow::Continue;
+    };
+    let Some(saved) = level.block_entity_data(entity) else {
+        return Flow::Continue;
+    };
+    let Some(item) = ROUTER_ITEM.get() else {
+        return Flow::Continue;
+    };
+    let patch = router_patch(&saved);
+    for drop in event.drops.iter_mut() {
+        if drop.stack.item() == *item {
+            let _ = drop.stack.apply_components(&patch);
+        }
+    }
+    Flow::Continue
+}
+
+/// Cut a router save carried on an item to this router's capacity and drop the
+/// transient redstone baseline a load resets (`lastPower` is not saved
+/// upstream). Returns whether anything changed.
+fn clamp_router_save(nbt: &mut Compound) -> bool {
+    let mut changed = false;
+    if let Some(old) = nbt.get(&KEY_MODULES.into()).cloned() {
+        let modules = read_modules(nbt);
+        write_modules(nbt, &modules);
+        changed |= nbt.get(&KEY_MODULES.into()) != Some(&old);
+    }
+    if let Some(old) = nbt.get(&KEY_UPGRADES.into()).cloned() {
+        let upgrades = read_upgrades(nbt);
+        write_upgrades(nbt, &upgrades);
+        changed |= nbt.get(&KEY_UPGRADES.into()) != Some(&old);
+    }
+    let upgrades = read_upgrades(nbt);
+    let stored = read_energy_store(nbt);
+    let energy = stored.normalized(upgrades.energy());
+    if energy != stored {
+        write_energy_store(nbt, &energy);
+        changed = true;
+    }
+    let tank = read_fluid_store(nbt);
+    let fluid = string(nbt, KEY_FLUID).unwrap_or_default();
+    if count(nbt, KEY_FLUID_AMOUNT) != tank.amount() || fluid != tank.fluid() {
+        write_fluid_store(nbt, &tank);
+        changed = true;
+    }
+    if nbt.remove(&KEY_LAST_POWER.into()).is_some() {
+        changed = true;
+    }
+    changed
+}
+
+/// The router item's Part: a placed router takes the compound its item carries
+/// (vanilla has already merged it) and clamps it to this router's capacity, as
+/// `ModularRouterBlockEntity.loadAdditional` reads each handler through its own
+/// limit.
+struct RouterItemPart;
+
+#[mod_api::horizon_part]
+impl ItemPart for RouterItemPart {
+    fn on_block_placed_by(&self, host: &mut dyn ServerHost, event: &mut OnBlockPlacedByEvent<'_>) {
+        let Some(player) = event.placer else {
+            return;
+        };
+        let Some(level) = player.level(&*host) else {
+            return;
+        };
+        let Some(entity) = host.block_entity(level, event.pos) else {
+            return;
+        };
+        let Some(mut data) = entity.data(&*host) else {
+            return;
+        };
+        if clamp_router_save(&mut data) {
+            let _ = entity.replace_data(host, data);
+        }
+    }
+}
+
 /// The component key that makes two stacks of one item different resources (an
 /// empty string for a plain stack): the item's component patch, as its network
 /// NBT in hex. The SDK exports neither SNBT writer, so this is the identity the
@@ -1283,14 +1880,132 @@ fn component_key(stack: &ItemStack) -> String {
     text
 }
 
-/// A stack as the pure layer reads it: its item id, its count and the component
-/// key that tells two stacks of one item apart.
+/// `InspectionSubject.asPercentage`: the fraction of `max` left, in whole
+/// percent, and 0 for a zero maximum (upstream's issue-82 guard).
+fn percent(value: u32, max: u32) -> i32 {
+    if max == 0 {
+        return 0;
+    }
+    i32::try_from(u64::from(value) * 100 / u64::from(max)).unwrap_or(i32::MAX)
+}
+
+/// The component-read values an Inspection Filter compares: durability, food
+/// and the highest enchantment level, from the stack's own patch and its item's
+/// prototype defaults (`InspectionSubject`'s evaluators). The item capabilities
+/// (energy, fluid) are host calls and are added by
+/// [`with_capability_values`] where the host can open a transaction.
+fn inspection_values(host: &dyn Host, stack: &ItemStack) -> InspectionValues {
+    let item = stack.item();
+    let patch = stack.components().map(|components| components.as_nbt());
+    let component = |id: &str| -> Option<Tag> {
+        patch
+            .as_ref()
+            .and_then(|patch| patch.get(&id.into()))
+            .cloned()
+            .or_else(|| host.item_default_component(item, id))
+    };
+    // `getDurabilityPercent`: only a damageable item answers, from its
+    // effective maximum (a patch override, else the prototype's).
+    let max_damage = match component("minecraft:max_damage") {
+        Some(Tag::Int(max)) => u32::try_from(max).unwrap_or(0),
+        _ => host.max_damage(item).unwrap_or(0),
+    };
+    let durability =
+        (max_damage > 0).then(|| percent(max_damage.saturating_sub(stack.damage()), max_damage));
+    // `getFoodValue`: the FOOD component's nutrition points.
+    let food = match component("minecraft:food") {
+        Some(Tag::Compound(food)) => match food.get(&"nutrition".into()) {
+            Some(Tag::Int(nutrition)) => Some(*nutrition),
+            _ => None,
+        },
+        _ => None,
+    };
+    // `getHighestEnchantLevel`: every enchantment on the stack, a book's
+    // `stored_enchantments` included.
+    let enchant = ["minecraft:enchantments", "minecraft:stored_enchantments"]
+        .iter()
+        .filter_map(|id| component(id))
+        .filter_map(|tag| match tag {
+            Tag::Compound(component) => match component.get(&"levels".into()) {
+                Some(Tag::Compound(levels)) => levels
+                    .values()
+                    .filter_map(|level| match level {
+                        Tag::Int(level) => Some(*level),
+                        _ => None,
+                    })
+                    .max(),
+                _ => None,
+            },
+            _ => None,
+        })
+        .max();
+    InspectionValues {
+        durability,
+        food,
+        enchant,
+        ..InspectionValues::default()
+    }
+}
+
+/// Add the gauged item-capability subjects (energy, fluid) to a stack's
+/// inspection values: the item's own handlers at a scratch place, read in one
+/// transaction that writes nothing back (`InspectionSubject.getEnergyPercent` /
+/// `getFluidPercent`, which ask `Capabilities.EnergyStorage.ITEM` and
+/// `FluidUtil.getFluidHandler`).
+fn with_capability_values(
+    host: &mut dyn ServerHost,
+    stack: &ItemStack,
+    mut values: InspectionValues,
+) -> InspectionValues {
+    let read = host.transaction(|host, tx| {
+        let Some(place) = host.scratch_stack(tx, stack.clone()).ok().flatten() else {
+            return Ok::<(), ()>(());
+        };
+        if let Some(capability) = place.capability(host, &ITEM_ENERGY) {
+            let capacity = capability.capacity(host);
+            if capacity > 0 {
+                values.energy = Some(percent(capability.amount(host), capacity));
+            }
+        }
+        if let Some(capability) = place.capability(host, &ITEM_FLUIDS) {
+            let mut total = 0u32;
+            let mut max = 0u32;
+            for index in 0..capability.size(host) {
+                let Some(resource) = capability.resource(host, index) else {
+                    continue;
+                };
+                max += capability.capacity(host, index, &resource);
+                total += capability.amount(host, index);
+            }
+            if max > 0 {
+                values.fluid = Some(percent(total, max));
+            }
+        }
+        Ok::<(), ()>(())
+    });
+    let _ = read;
+    values
+}
+
+/// A stack as the pure layer reads it: its item id, its count, the component
+/// key that tells two stacks of one item apart, and the values an Inspection
+/// Filter compares.
 fn saved_stack(host: &dyn Host, stack: &ItemStack) -> Stack {
     Stack {
         item: stack.item().id(host),
         count: stack.count(),
         extra: component_key(stack),
+        inspection: inspection_values(host, stack),
     }
+}
+
+/// [`saved_stack`] with the item-capability subjects filled too: for the
+/// buffer stack of a module operation, where the server host can open the
+/// transaction an item handler is read in.
+fn saved_stack_with_caps(host: &mut dyn ServerHost, stack: &ItemStack) -> Stack {
+    let mut saved = saved_stack(&*host, stack);
+    saved.inspection = with_capability_values(host, stack, saved.inspection);
+    saved
 }
 
 // ---------------------------------------------------------------------------
@@ -1360,7 +2075,11 @@ fn read_offered(
         let max = host.max_stack_size(item).unwrap_or(64);
         keys.insert(id.clone(), (item, max));
         let count = handler.amount(host, index);
-        slots.push(Slot::new(index, &id, count).with_extra(&component_key(resource.as_stack())));
+        slots.push(
+            Slot::new(index, &id, count)
+                .with_extra(&component_key(resource.as_stack()))
+                .with_inspection(inspection_values(&*host, resource.as_stack())),
+        );
     }
     Offered { slots, keys }
 }
@@ -1431,9 +2150,16 @@ fn sender_target(
         if handler(host, level, candidate, face).is_some() {
             return Some(candidate);
         }
-        match level.block(&*host, candidate) {
-            Some(block) if airs.contains(&block) => continue,
-            _ => return None,
+        let block = level.block(&*host, candidate)?;
+        // `CompiledSenderModule1.isPassable` stops only at a block that is
+        // solid-render (its other half, `blockHasSolidSide`, has no pin
+        // query; a solid-render state is a full opaque cube, so they agree
+        // on carried content - recorded as a deviation).
+        let solid = level
+            .block_state(&*host, candidate)
+            .and_then(|state| host.block_states().is_solid_render(state));
+        if !scan_passes(solid, airs.contains(&block)) {
+            return None;
         }
     }
     None
@@ -1442,6 +2168,11 @@ fn sender_target(
 /// The three airs, resolved once per scan.
 fn airs(host: &dyn Host) -> Option<Vec<BlockKey>> {
     AIRS.iter().map(|name| host.block_key(name)).collect()
+}
+
+/// Whether `block` is one of the three airs (`Level.isEmptyBlock`'s set).
+fn is_air(host: &dyn Host, block: BlockKey) -> bool {
+    airs(host).is_some_and(|list| list.contains(&block))
 }
 
 /// One sender operation into the container at `target`, reached through `face`.
@@ -1727,8 +2458,11 @@ fn player_view(
         let id = item.id(&*host);
         let max = host.max_stack_size(item).unwrap_or(64);
         view.keys.insert(id.clone(), (item, max));
-        view.slots
-            .push(Slot::new(slot as usize, &id, stack.count()).with_extra(&component_key(&stack)));
+        view.slots.push(
+            Slot::new(slot as usize, &id, stack.count())
+                .with_extra(&component_key(&stack))
+                .with_inspection(inspection_values(&*host, &stack)),
+        );
         view.held.insert(slot, stack);
     }
     Some(view)
@@ -1960,6 +2694,120 @@ fn set_dist_next_in_save(nbt: &mut Compound, slot: usize, next: usize) {
     );
 }
 
+/// Save a Creative Module's round-robin cursor into its `Modules` entry (the
+/// tick's write-back, beside the distributor's).
+fn set_creative_next_in_save(nbt: &mut Compound, slot: usize, next: usize) {
+    let Some(Tag::List(entries)) = nbt.get_mut(&KEY_MODULES.into()) else {
+        return;
+    };
+    let Some(Tag::Compound(entry)) = entries.get_mut(slot) else {
+        return;
+    };
+    entry.insert(
+        MODULE_CREATIVE_NEXT.into(),
+        Tag::Int(i32::try_from(next).unwrap_or(i32::MAX)),
+    );
+}
+
+/// Save a module's Filter Round Robin cursor into its `Modules` entry (the
+/// tick's write-back, beside the two round-robin cursors above).
+fn set_rr_counter_in_save(nbt: &mut Compound, slot: usize, next: usize) {
+    let Some(Tag::List(entries)) = nbt.get_mut(&KEY_MODULES.into()) else {
+        return;
+    };
+    let Some(Tag::Compound(entry)) = entries.get_mut(slot) else {
+        return;
+    };
+    entry.insert(
+        MODULE_RR_COUNTER.into(),
+        Tag::Int(i32::try_from(next).unwrap_or(i32::MAX)),
+    );
+}
+
+/// Save the XP an XP Vacuum has buffered beside its module entry
+/// (`MODULE_XP_BUFFER`), as the round-robin cursors are saved.
+fn set_xp_buffer_in_save(nbt: &mut Compound, slot: usize, xp: u32) {
+    let Some(Tag::List(entries)) = nbt.get_mut(&KEY_MODULES.into()) else {
+        return;
+    };
+    let Some(Tag::Compound(entry)) = entries.get_mut(slot) else {
+        return;
+    };
+    entry.insert(
+        MODULE_XP_BUFFER.into(),
+        Tag::Int(i32::try_from(xp).unwrap_or(i32::MAX)),
+    );
+}
+
+/// One Creative Module operation: mint the saved filter stack at the module's
+/// cursor into the router's buffer (`CompiledCreativeModule.execute`).
+///
+/// The module works on the router's own buffer, so it never reads its direction
+/// or a selected target (`CreativeModule.isDirectional()` is false). Upstream
+/// offers each raw stack `withCount(getItemsPerTick(router))` and stops at the
+/// first one `insertBuffer` takes anything of; the cursor it keeps advances past
+/// that entry, so a drained buffer alternates between the saved stacks. The
+/// returned cursor is written into the module's saved entry by the tick.
+fn creative_operation(
+    host: &mut dyn ServerHost,
+    module: &Module,
+    entity: &mut mod_api::ModBlockEntityView<'_>,
+    items: u32,
+) -> (bool, Option<usize>) {
+    if module.filter.is_empty() {
+        return (false, None);
+    }
+    // Resolve the candidate items and their stack limits first: the closure the
+    // pure layer gets must not hold the host across the buffer's own borrow.
+    let mut keys = BTreeMap::new();
+    for entry in module.filter.entries() {
+        let Ok(id) = Identifier::parse(&entry.item) else {
+            continue;
+        };
+        let Some(key) = host.item_key(&id) else {
+            continue;
+        };
+        let max = host.max_stack_size(key).unwrap_or(64);
+        keys.insert(entry.item.clone(), (key, max));
+    }
+    let held = entity
+        .items
+        .get(BUFFER_SLOT)
+        .and_then(Option::as_ref)
+        .cloned();
+    let held_saved = held.as_ref().map(|stack| saved_stack(&*host, stack));
+    let Some(pick) = pick_creative(
+        module.filter.entries(),
+        module.creative_next(),
+        items,
+        held_saved.as_ref(),
+        |item| keys.get(item).map_or(64, |(_, max)| *max),
+    ) else {
+        return (false, None);
+    };
+    let Some((key, _)) = keys.get(&pick.item) else {
+        return (false, None);
+    };
+    let (mut put, count) = match held {
+        Some(stack) => {
+            let count = stack.count().saturating_add(pick.count);
+            (stack, count)
+        }
+        None => {
+            let count = pick.count;
+            match ItemStack::new(*key, count) {
+                Some(fresh) => (fresh, count),
+                None => return (false, None),
+            }
+        }
+    };
+    if put.set_count(count).is_err() {
+        return (false, None);
+    }
+    write_buffer(entity, Some(put));
+    (true, Some(pick.next))
+}
+
 /// One void operation: destroy the buffered items the filter accepts, leaving the
 /// module's saved regulation amount behind (`CompiledVoidModule.execute`).
 ///
@@ -1967,7 +2815,7 @@ fn set_dist_next_in_save(nbt: &mut Compound, slot: usize, next: usize) {
 /// a selected target — upstream's `VoidModule.isDirectional()` is false. `items` is
 /// `CompiledModule.getItemsPerTick`, which a Stack Augment can raise.
 fn void_from_buffer(
-    host: &dyn Host,
+    host: &mut dyn ServerHost,
     module: &Module,
     entity: &mut mod_api::ModBlockEntityView<'_>,
     items: u32,
@@ -1980,7 +2828,9 @@ fn void_from_buffer(
     else {
         return false;
     };
-    let buffer = saved_stack(host, &stack);
+    // The buffer test carries every inspection subject, item capabilities
+    // included: the void is where the in-game leg proves them.
+    let buffer = saved_stack_with_caps(host, &stack);
     let Some(to_void) = pick_void(
         Some(&buffer),
         &module.filter,
@@ -2018,10 +2868,10 @@ struct Throw {
 /// regulation amount is the buffer's floor. The stack is spawned just inside the
 /// adjacent block with the throw's velocity — a dropper's is zero, a flinger's is
 /// [`fling_velocity`] (`setupItemVelocity`, the one thing the subclass changes) —
-/// and with a pickup delay of zero, which is what it has without the Pickup Delay
-/// augment (gap 3: a tagged one is carried inertly). The items leave the buffer
-/// only once the drop exists in the world, as upstream `peekBuffer`s and then
-/// `extractBuffer`s.
+/// and with the module's pickup delay (`item.setPickUpDelay`: ten ticks per
+/// Pickup Delay Augment, zero without one, which the Flinger inherits). The items
+/// leave the buffer only once the drop exists in the world, as upstream
+/// `peekBuffer`s and then `extractBuffer`s.
 fn drop_from_buffer(
     host: &mut dyn ServerHost,
     level: LevelRef,
@@ -2058,7 +2908,15 @@ fn drop_from_buffer(
     // route from a tick to a dropped item. A refused spawn (an unknown item, a
     // level not in place) is no operation and the buffer keeps its stack.
     if level
-        .spawn_item_with_motion(&mut *host, x, y, z, dropped, throw.velocity, 0)
+        .spawn_item_with_motion(
+            &mut *host,
+            x,
+            y,
+            z,
+            dropped,
+            throw.velocity,
+            module.pickup_delay(),
+        )
         .ok()
         .flatten()
         .is_none()
@@ -2145,6 +3003,140 @@ fn place_from_buffer(
         }
         None => write_buffer(entity, None),
     }
+    true
+}
+
+/// One Activator operation (`CompiledActivatorModule`, default settings
+/// ITEM_OR_BLOCK/LEVEL): the buffer stack goes into a fake player's main
+/// hand just outside the router's face, is used on the first solid block
+/// along the direction within reach (`useItemOn`, then `useItem` in the air
+/// when nothing took it — upstream's `a || b`), and the hand stack after
+/// the use becomes the buffer again; anything else the use put in the fake's
+/// inventory is dropped in front of the router (`dropExtraItems`).
+///
+/// The pin's callable surface is `ServerHost::fake_player` +
+/// `player_perform_action_scoped` (a survival actor holding only the given
+/// stack, its body restored afterwards, the remaining stacks handed back) —
+/// the same path a player's packet takes, reach and protection included.
+/// The gate is [`activator_accepts`] plus the jar's `activator_blacklist`
+/// tag; the aim is [`activator_target`] over "the block there is not air"
+/// (upstream's shape test, approximated by the block-id airs). The entity
+/// action types (use-on-entity, attack) are not run by this slice.
+fn activator_operation(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    face: Face,
+    module: &Module,
+    entity: &mut mod_api::ModBlockEntityView<'_>,
+) -> bool {
+    let Some(range) = module.current_range() else {
+        return false;
+    };
+    let held = entity
+        .items
+        .get(BUFFER_SLOT)
+        .and_then(Option::as_ref)
+        .cloned();
+    let buffer_stack = held.as_ref().map(|stack| saved_stack(&*host, stack));
+    let buffer_item = held.as_ref().map(|stack| stack.item().id(&*host));
+    let blacklisted = buffer_item.as_deref().is_some_and(|item| {
+        host.registry_entry(ITEM_REGISTRY, item)
+            .and_then(|entry| host.registry_entry_in_tag(&entry, ACTIVATOR_BLACKLIST_TAG))
+            .unwrap_or(false)
+    });
+    if !activator_accepts(&module.filter, buffer_stack.as_ref(), blacklisted) {
+        return false;
+    }
+    // Upstream skips a position whose `getShape` is empty before clipping
+    // (`shape.isEmpty()`), which is what lets its ray pass through water and
+    // lava: their outline shape is empty although they are not air. An
+    // `!air` test treats a placed water block as a hit instead, so the empty
+    // bucket that placed it aims at the water and picks it back up: the
+    // buffer alternates bucket <-> water bucket and no water settles
+    // (run 49765437411 AH, where water also flowed into the neighbouring
+    // rigs' measured positions).
+    let solid = |target: Pos| -> bool {
+        let Some(state) = level.block_state(&*host, target) else {
+            return false;
+        };
+        level
+            .block_shape(&*host, state, target, BlockShapeKind::Outline)
+            .is_some_and(|boxes| !boxes.is_empty())
+    };
+    let hit_pos = activator_target(pos, face, range, &solid);
+    let Some(fake) = host.fake_player(level, ACTIVATOR_UUID, ACTIVATOR_ACTOR) else {
+        return false;
+    };
+    let normal = crate::runtime::face_normal(face);
+    // Eye at the aim's own height (the block centre, as the pin's level-use
+    // actor uses), not a standing 1.62: at 1.62 a horizontal ray passes over
+    // a same-level target block (its top is at +1.0), so the air use misses
+    // it entirely (run 49716001693 AH: snowballs threw, the bucket did not).
+    let eye = [
+        f64::from(pos[0]) + 0.5 + f64::from(normal[0]) * 0.501,
+        f64::from(pos[1]) + 0.5 + f64::from(normal[1]) * 0.501,
+        f64::from(pos[2]) + 0.5 + f64::from(normal[2]) * 0.501,
+    ];
+    // Vanilla yaw looks along `-z` at 0: the yaw for look direction
+    // `normal` is `atan2(-dx, dz)` (the native level-use actor's formula,
+    // with the clicked face's normal pointing back at the actor).
+    let yaw = f64::from(-normal[0])
+        .atan2(f64::from(normal[2]))
+        .to_degrees() as f32;
+    let pitch = match normal[1] {
+        1 => -90.0,
+        -1 => 90.0,
+        _ => 0.0,
+    };
+    let setup =
+        |stack: &Option<ItemStack>| PlayerActionSetup::new(stack.clone(), eye, yaw, pitch, false);
+    let first = match hit_pos {
+        Some(target) => {
+            let clicked = [-normal[0], -normal[1], -normal[2]];
+            let point = [
+                f64::from(target[0]) + 0.5 + f64::from(clicked[0]) * 0.5,
+                f64::from(target[1]) + 0.5 + f64::from(clicked[1]) * 0.5,
+                f64::from(target[2]) + 0.5 + f64::from(clicked[2]) * 0.5,
+            ];
+            PlayerAction::UseOn {
+                hand: Hand::Main,
+                pos: target,
+                hit: BlockHit::new(point, clicked, false),
+            }
+        }
+        None => PlayerAction::UseItem { hand: Hand::Main },
+    };
+    let was_use_on = hit_pos.is_some();
+    let mut result = fake.perform_action_scoped(&mut *host, first, setup(&held));
+    if was_use_on
+        && !matches!(
+            &result,
+            Ok(outcome) if outcome.outcome == ActionOutcome::Consumed
+        )
+    {
+        // `useItemOn` passed or refused: upstream falls through to the
+        // air use (`fakePlayer.gameMode.useItem`).
+        result = fake.perform_action_scoped(
+            &mut *host,
+            PlayerAction::UseItem { hand: Hand::Main },
+            setup(&held),
+        );
+    }
+    fake.remove_fake(&mut *host);
+    let Ok(outcome) = result else {
+        return false;
+    };
+    if outcome.outcome != ActionOutcome::Consumed {
+        return false;
+    }
+    // Anything the use left in the fake's other slots goes back into the
+    // world in front of the router, as upstream's `dropExtraItems` does.
+    let [dx, dy, dz] = drop_point(pos, face);
+    for extra in outcome.other {
+        let _ = level.spawn_item_with_motion(&mut *host, dx, dy, dz, extra, [0.0, 0.0, 0.0], 0);
+    }
+    write_buffer(entity, outcome.held);
     true
 }
 
@@ -2276,13 +3268,10 @@ fn step_by(pos: Pos, face: Face, n: i32) -> Pos {
 /// The strongest signal reaching the router, as `getRedstonePower` reads it.
 /// Upstream walks the six faces with `getSignal(pos.relative(facing), facing)` and
 /// skips a face the arm is currently extended into, so a block the arm placed
-/// cannot lock the router on. `LevelRef::signal` is that getter at the pin.
-fn extruder_power(
-    host: &dyn Host,
-    level: LevelRef,
-    pos: Pos,
-    extension: &[i32; FACE_COUNT],
-) -> i32 {
+/// cannot lock the router on. `LevelRef::signal` is that getter at the pin. Both
+/// the extruders and every module's redstone gate read this one number
+/// (`calculateIncomingRedstonePower`).
+fn router_power(host: &dyn Host, level: LevelRef, pos: Pos, extension: &[i32; FACE_COUNT]) -> i32 {
     let mut power = 0;
     for (face, &distance) in extension.iter().enumerate() {
         if distance > 0 {
@@ -2309,11 +3298,42 @@ fn extruder_retract_gap(id: &str) -> bool {
         || id == "minecraft:lava"
 }
 
-/// The one arm's mutable state for an operation: how far it is out and the
-/// signal the router reads. Grouped so the operation's signature stays short.
+/// The one arm's mutable state for an operation: how far it is out, the
+/// signal the router reads and the module's saved redstone mode.
 struct ExtruderState<'a> {
     distance: &'a mut i32,
     power: i32,
+    behaviour: RedstoneBehaviour,
+}
+
+/// `CompiledExtruderModule1.tryPushEntities`: after an Extruder places a block,
+/// every entity whose box intersects that cell is shoved along the arm's facing
+/// at `BASE_PUSH_STRENGTH + PUSH_PER_AUGMENT per Pushing Augment`.
+///
+/// The pin exposes the entity query (`level.entities_in`) and the velocity
+/// write (`entity_set_velocity`). Upstream's other per-tick hints - clearing the
+/// collision flags, `setOnGround(false)` and `setJumping(true)` for a living
+/// entity - have no setters at the pin, and neither does its
+/// `getPistonPushReaction() != IGNORE` filter have a read, so every entity in
+/// the cell is pushed and the engine recomputes the rest (a deviation recorded
+/// in `notes.md`).
+fn push_entities(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    target: Pos,
+    face: Face,
+    module: &Module,
+) {
+    let [x, y, z] = target;
+    let min = [f64::from(x), f64::from(y), f64::from(z)];
+    let max = [min[0] + 1.0, min[1] + 1.0, min[2] + 1.0];
+    let Some(entities) = level.entities_in(&*host, min, max) else {
+        return;
+    };
+    let velocity = push_velocity(face, module.pushing_augments());
+    for entity in entities {
+        let _ = entity.set_velocity(&mut *host, velocity);
+    }
 }
 
 /// One Extruder Mk1 operation: `CompiledExtruderModule1.execute`.
@@ -2334,7 +3354,7 @@ fn extruder1_operation(
     state: &mut ExtruderState<'_>,
 ) -> bool {
     let range = module.current_range().unwrap_or(EXTRUDER1_BASE_RANGE);
-    if extruder_should_extend(state.power) {
+    if extruder_should_extend(state.power, state.behaviour) {
         if *state.distance >= range {
             return false;
         }
@@ -2343,6 +3363,7 @@ fn extruder1_operation(
             return false;
         }
         *state.distance += 1;
+        push_entities(host, level, target, face, module);
         true
     } else {
         if *state.distance <= 0 {
@@ -2372,13 +3393,22 @@ fn extruder2_ok_to_break(id: &str) -> bool {
 }
 
 /// Write the camouflage onto a just-placed template frame
-/// (`TemplateFrameBlockEntity.setCamouflage` + `setExtendedMimic(false)`):
+/// (`TemplateFrameBlockEntity.setCamouflage` + `setExtendedMimic(mimic)`):
 /// upstream saves the template block's default state as a blockstate tag
-/// under `CamouflageName`, with no Mimic Augment behind this port's arm
-/// (gap 3), so the flag is false. The orientation adjustment upstream makes
-/// (AXIS/FACING of the camouflage) is the Placer's default-state deviation:
-/// the tag names the default state.
-fn camouflage_frame(host: &mut dyn ServerHost, level: LevelRef, target: Pos, block_id: &str) {
+/// under `CamouflageName`, and the Mimic Augment's flag under `Mimic`. The
+/// orientation adjustment upstream makes (AXIS/FACING of the camouflage) is
+/// the Placer's default-state deviation: the tag names the default state.
+///
+/// A mimicked frame changes what its cell answers (light, redstone, blast
+/// resistance), so the write also re-checks the cell's light and, as upstream
+/// does for a redstone emitter, updates its neighbours.
+fn camouflage_frame(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    target: Pos,
+    block_id: &str,
+    mimic: bool,
+) {
     let Some(entity) = host.block_entity(level, target) else {
         return;
     };
@@ -2386,8 +3416,13 @@ fn camouflage_frame(host: &mut dyn ServerHost, level: LevelRef, target: Pos, blo
     camouflage.insert(CAMO_NAME.into(), Tag::String(block_id.into()));
     let mut patch = Compound::new();
     patch.insert(FRAME_CAMOUFLAGE.into(), Tag::Compound(camouflage));
-    patch.insert(FRAME_MIMIC.into(), Tag::Byte(0));
-    let _ = entity.merge_data(host, patch);
+    patch.insert(FRAME_MIMIC.into(), Tag::Byte(if mimic { 1 } else { 0 }));
+    if entity.merge_data(host, patch).unwrap_or(false) && mimic {
+        let _ = level.check_light(&mut *host, target);
+        if let Some(state) = level.block_state(&*host, target) {
+            let _ = level.update_neighbors(&mut *host, target, state, NeighbourUpdate::Neighbours);
+        }
+    }
 }
 
 /// One Extruder Mk2 operation: `CompiledExtruderModule2.execute`.
@@ -2410,7 +3445,7 @@ fn extruder2_operation(
     let range = module.current_range().unwrap_or(EXTRUDER2_BASE_RANGE);
     let template = extruder2_template(module.template(), range);
     let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
-    if extruder_should_extend(state.power) {
+    if extruder_should_extend(state.power, state.behaviour) {
         let Some(item_id) = template.get(usize::try_from(*state.distance).unwrap_or(usize::MAX))
         else {
             return false;
@@ -2446,8 +3481,9 @@ fn extruder2_operation(
         ) {
             return false;
         }
-        camouflage_frame(host, level, target, &block_id);
+        camouflage_frame(host, level, target, &block_id, module.mimics());
         *state.distance += 1;
+        push_entities(host, level, target, face, module);
         true
     } else {
         if *state.distance <= 0 {
@@ -2495,9 +3531,10 @@ fn write_buffer(entity: &mut mod_api::ModBlockEntityView<'_>, stack: Option<Item
 /// `range` blocks in every direction around the router's own block ("operates in
 /// all directions by default"), a direction sweeps a box centred `range + 1`
 /// blocks out, so a directed vacuum collects in front of it only. Every dropped
-/// item in that box that carries no pickup delay, is the buffer's own resource
-/// (or any item while the buffer is empty) and passes the filter is fair game, one
-/// operation taking `items` of them in the order the world lists them.
+/// item in that box whose pickup delay is spent (or is ignored by the module's
+/// Fast Pickup Augment), that is the buffer's own resource (or any item while the
+/// buffer is empty) and that passes the filter is fair game, one operation taking
+/// `items` of them in the order the world lists them.
 ///
 /// **The buffer is read first, and an operation with no room reads no entities at
 /// all.** Review (NikitaMGrimm, 2026-11-23) found the earlier version resolving
@@ -2547,6 +3584,11 @@ fn vacuum_from_ground(
         module.regulation_amount(),
         items,
         held_max,
+        if module.fast_pickup() {
+            PickupDelayRule::Ignore
+        } else {
+            PickupDelayRule::Enforce
+        },
     ) else {
         return false;
     };
@@ -2618,6 +3660,110 @@ fn vacuum_from_ground(
     }
     write_buffer(entity, Some(kept));
     true
+}
+
+/// One XP Vacuum operation: a Vacuum Module carrying an XP Vacuum Augment
+/// absorbs **experience orbs** instead of items and turns their points into
+/// Bottles o' Enchanting (`CompiledVacuumModule.handleXpMode`).
+///
+/// The orbs come from the pin's own experience query
+/// (`LevelRef::experience_orbs`), which is the box the module sweeps and
+/// reports each orb's `value` and merged `count` - no item-entity search is
+/// made. A taken orb leaves the world (`EntityRef::discard`) or loses the
+/// counts taken (`set_experience_orb`). The buffer and the saved XP remainder
+/// are the block entity's own data; the remainder rides back to the caller so
+/// the tick saves it beside the module (upstream keeps it in the compiled
+/// module and loses it on recompile).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the operation's eight facts travel together from the tick, as the vacuum's do"
+)]
+fn xp_vacuum_from_ground(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    facing: Facing,
+    module: &Module,
+    entity: &mut mod_api::ModBlockEntityView<'_>,
+    items: u32,
+    dimension: &str,
+) -> (bool, Option<u32>) {
+    use crate::runtime::{EXPERIENCE_BOTTLE, XP_PER_BOTTLE, XpOrb, XpVacuumOp};
+    let Some(range) = module.current_range() else {
+        return (false, None);
+    };
+    let Ok(bottle_id) = Identifier::parse(EXPERIENCE_BOTTLE) else {
+        return (false, None);
+    };
+    let Some(bottle) = host.item_key(&bottle_id) else {
+        return (false, None);
+    };
+    let held = entity
+        .items
+        .get(BUFFER_SLOT)
+        .and_then(Option::as_ref)
+        .cloned();
+    let buffer = held.as_ref().map(|stack| saved_stack(&*host, stack));
+    // `spaceForXp` is measured against the stack the buffer holds (the bottle)
+    // or the collected form's own limit when it is empty.
+    let held_max = held.as_ref().map_or_else(
+        || host.max_stack_size(bottle).unwrap_or(64),
+        |stack| host.max_stack_size(stack.item()).unwrap_or(64),
+    );
+    let buffered = module.xp_buffer();
+    let started = XpVacuumOp::start(buffer.as_ref(), items, buffered, XP_PER_BOTTLE, held_max);
+    let Some(mut op) = started else {
+        return (false, None);
+    };
+    let centre = vacuum_centre(pos, module.direction.resolve(facing), range);
+    let (min, max) = vacuum_box(centre, range);
+    let orbs = host.experience_orbs(dimension, min, max);
+    // `(entity id, counts it stands for, counts taken)` per orb the op takes.
+    let mut removed: Vec<(u32, u32, u32)> = Vec::new();
+    for (index, orb) in orbs.iter().enumerate() {
+        let candidate = XpOrb {
+            value: orb.value,
+            count: orb.count,
+        };
+        if let Some(taken) = op.offer(index, &candidate) {
+            removed.push((orb.id, orb.count, taken));
+        }
+    }
+    let plan = op.finish();
+    // The buffer first, as upstream inserts it inside its orb loop: the
+    // block entity's own stack is always writable, so this cannot half-apply.
+    if let Some(after) = &plan.buffer {
+        if let Some(mut stack) = held {
+            if stack.set_count(after.count).is_err() {
+                return (false, None);
+            }
+            write_buffer(entity, Some(stack));
+        } else if let Some(stack) = ItemStack::new(bottle, after.count) {
+            write_buffer(entity, Some(stack));
+        } else {
+            return (false, None);
+        }
+    }
+    // What the buffer could not hold is dropped at the router, as upstream's
+    // `InventoryUtils.dropItems` does.
+    if plan.dropped > 0
+        && let Some(stack) = ItemStack::new(bottle, plan.dropped)
+    {
+        let [x, y, z] = pos.map(|value| f64::from(value) + 0.5);
+        let _ = level.spawn_item_with_motion(&mut *host, x, y, z, stack, [0.0; 3], 10);
+    }
+    for (id, count, taken) in removed {
+        let Some(orb) = host.entity(id) else {
+            continue;
+        };
+        if taken >= count {
+            orb.discard(&mut *host);
+        } else {
+            host.set_experience_orb(dimension, id, None, Some(count - taken), None);
+        }
+    }
+    let saved = (plan.buffered != buffered).then_some(plan.buffered);
+    (plan.worked(), saved)
 }
 
 /// Mirror the router's `active` state: true while a module did work in the
@@ -2838,8 +3984,8 @@ fn fluid_target_operation(
 /// The filter tests the fluid
 /// id (upstream's `FluidMatcher` tests the contained fluid; this port's
 /// filter lists ids, so a whitelist naming the fluid id is its stand-in).
-/// Nothing moves without a handler: the world-fluid pickup and
-/// pour at a handler-less target are a stated gap.
+/// A target with no fluid handler goes to [`fluid_world_operation`], as
+/// upstream interacts with the fluid block in the world there.
 #[expect(
     clippy::too_many_arguments,
     reason = "the operation's eight facts travel together from the tick, as the readout's do"
@@ -2855,15 +4001,25 @@ fn fluid_operation(
     rate: u32,
 ) -> bool {
     let settings = module.fluid_settings();
+    let Some(handler) =
+        level.capability(host, &FLUIDS, target_pos, Some(Direction::ALL[target_face]))
+    else {
+        // No fluid handler there: upstream interacts with the fluid block itself.
+        return fluid_world_operation(host, level, target_pos, module, tank);
+    };
+    // `doTransfer`'s regulation gate, before any move: the handler here is
+    // the pull's SOURCE and the push's DESTINATION, the one upstream measures.
+    let regulation = module.regulation_amount();
+    if regulation > 0 {
+        let measure = fluid_measure(host, &handler, settings.regulate_absolute);
+        if !regulation_allows(regulation, measure, settings.to_router) {
+            return false;
+        }
+    }
     let offer = tank.transfer_offer(fluid_upgrades, rate, settings.max_transfer_setting);
     if offer == 0 {
         return false;
     }
-    let Some(handler) =
-        level.capability(host, &FLUIDS, target_pos, Some(Direction::ALL[target_face]))
-    else {
-        return false;
-    };
     if settings.to_router {
         for index in 0..handler.size(host) {
             let Some(resource) = handler.resource(host, index) else {
@@ -2911,6 +4067,139 @@ fn fluid_operation(
     }
 }
 
+/// The measure a Regulator Augment compares in `handler`
+/// (`CompiledFluidModule.checkFluidInTank`): the summed amounts, and for the
+/// default percentage mode the summed capacities of the tanks that hold
+/// something. Upstream sums every tank's capacity, empty ones included; the
+/// pin asks a capacity per resource, so an empty tank contributes none
+/// (recorded as a deviation - a handler whose empty tanks carry capacity
+/// would read a smaller percentage here).
+fn fluid_measure(
+    host: &mut dyn ServerHost,
+    handler: &Capability<dyn ResourceHandler<FluidResource>>,
+    absolute: bool,
+) -> u32 {
+    let mut total = 0u32;
+    let mut capacity = 0u32;
+    for index in 0..handler.size(host) {
+        total = total.saturating_add(handler.amount(host, index));
+        if !absolute && let Some(resource) = handler.resource(host, index) {
+            capacity = capacity.saturating_add(handler.capacity(host, index, &resource));
+        }
+    }
+    regulated_measure(total, capacity, absolute)
+}
+
+/// One Fluid Module operation at a target with no fluid handler
+/// (`CompiledFluidModule.execute`'s world branch): the source fluid block there
+/// goes into the tank as a bucket (`tryPickupFluid`), or the tank's bucket goes
+/// back into the world (`tryPourOutFluid`). The pin's `LevelRef::pickup_fluid`
+/// and `place_fluid` are the bucket's own `BucketPickup.pickupBlock` and
+/// `BucketItem.emptyContents`, each kept by one transaction, so a refused write
+/// leaves the world as it was. The rules are [`world_pickup`]/[`world_pour`]'s;
+/// the world decides whether a block can be taken or replaced.
+fn fluid_world_operation(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    target_pos: Pos,
+    module: &Module,
+    tank: &mut FluidStore,
+) -> bool {
+    use crate::runtime::{BUCKET_VOLUME_MB, world_pickup, world_pour};
+    if module.fluid_settings().to_router {
+        let Some(fluid) = level.fluid_state(&*host, target_pos) else {
+            return false;
+        };
+        if fluid.is_empty() {
+            return false;
+        }
+        let fluid_id = fluid.fluid.id(&*host);
+        let source = fluid.is_source();
+        let taken = world_pickup(Some((fluid_id.as_str(), source)), tank, &module.filter);
+        if taken.is_none() {
+            return false;
+        }
+        let picked = host.transaction(|host, tx| {
+            let Some(stack) = level.pickup_fluid(host, target_pos, None, tx) else {
+                return Err(());
+            };
+            let Some(key) = stack.key() else {
+                return Err(());
+            };
+            let id = key.id(&*host);
+            if tank.insert(&id, stack.amount) == 0 {
+                return Err(());
+            }
+            Ok(())
+        });
+        picked.is_ok()
+    } else {
+        let Some(id) = world_pour(tank, &module.filter) else {
+            return false;
+        };
+        // `tryPourOutFluid`'s first check: without `forceEmpty` the target must
+        // be air or already hold fluid; the pin's bucket `place_fluid` below
+        // still decides what the world accepts, and the tank only drains when
+        // it placed (upstream drains it unconditionally - a fixed defect).
+        let target_is_air = level
+            .block(&*host, target_pos)
+            .is_some_and(|block| is_air(&*host, block));
+        let target_holds_fluid = level
+            .fluid_state(&*host, target_pos)
+            .is_some_and(|fluid| !fluid.is_empty());
+        if !world_pour_target(
+            module.fluid_settings().force_empty,
+            target_is_air,
+            target_holds_fluid,
+        ) {
+            return false;
+        }
+        let Some(key) = host.fluid_key(&id) else {
+            return false;
+        };
+        let placed = host.transaction(|host, tx| {
+            Ok::<bool, ()>(level.place_fluid(host, target_pos, key, None, false, tx))
+        });
+        if !placed.unwrap_or(false) {
+            return false;
+        }
+        tank.extract(BUCKET_VOLUME_MB);
+        true
+    }
+}
+
+/// Resolve every Tag Filter entry's tag list to the member item ids the game's
+/// merged tags hold, before a module runs. `Tags::items` is the read; an
+/// unknown tag or an unparsable id contributes no members (upstream's
+/// `TagMatcher` then simply never matches it).
+fn resolve_tag_filters(host: &dyn Host, modules: &mut [Module]) {
+    let tags = host.tags();
+    for module in modules {
+        for entry in module.filter.entries_mut() {
+            let Some(smart) = entry.smart_filter_mut() else {
+                continue;
+            };
+            let Some(names) = smart.tag_names() else {
+                continue;
+            };
+            let mut members = Vec::new();
+            for name in names {
+                let Ok(id) = Identifier::parse(name) else {
+                    continue;
+                };
+                let Some(tag) = tags.key(&id) else {
+                    continue;
+                };
+                let Some(items) = tags.items(tag) else {
+                    continue;
+                };
+                members.extend(items.into_iter().map(|item| item.id(host)));
+            }
+            smart.set_tag_members(members);
+        }
+    }
+}
+
 /// One server tick of one router: on the router's own operation tick, run every
 /// installed module in slot order.
 fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
@@ -2930,7 +4219,12 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
     if !is_operation_tick(game_time, phase_of(pos, rate), rate) {
         return;
     }
-    let modules = read_modules(&event.entity.nbt);
+    let mut modules = read_modules(&event.entity.nbt);
+    // A Tag Filter matches through the game's tag service (`TagMatcher`:
+    // `tagList.stream().anyMatch(stack::is)`), which is a host read: resolve
+    // each tag entry to its member item ids before any module runs, so the
+    // pure matcher stays pure.
+    resolve_tag_filters(&*host, &mut modules);
     // The router's FE store for this cycle, normalized against the capacity
     // its Energy Upgrades give it and written back below: every energy module
     // in the cycle spends from the same numbers, in slot order.
@@ -2939,7 +4233,35 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
     // with the FE store: every fluid module in the cycle works the same tank.
     let mut fluid_tank = read_fluid_store(&event.entity.nbt);
     let mut extension = read_extension(&event.entity.nbt);
-    let extruder_power = extruder_power(&*host, level, pos, &extension);
+    // The router's incoming signal this operation (`getRedstonePower`), and the
+    // rising edge a PULSE module runs on: `powered = pulsed || power > 0` and
+    // the edge measured against the previous operation's power
+    // (`ModularRouterBlockEntity.java:407`, `:707`). Upstream detects the edge
+    // from `neighborChanged`; this port has only the operation tick, so it
+    // samples there and a pulse shorter than one interval is missed.
+    let signal = router_power(&*host, level, pos, &extension);
+    let last_power = i32::try_from(count(&event.entity.nbt, KEY_LAST_POWER)).unwrap_or(0);
+    let pulsed = signal > 0 && signal > last_power;
+    let powered = pulsed || signal > 0;
+    // The power this operation read is the next edge's baseline (upstream's
+    // transient `lastPower`). It is saved before the router's own gate, so a
+    // held signal cannot re-read as an edge on every operation.
+    if signal != last_power {
+        event
+            .entity
+            .nbt
+            .insert(KEY_LAST_POWER.into(), Tag::Int(signal));
+    }
+    // The router's own redstone mode gates the whole operation before any
+    // module runs (`executeModules`: `redstoneBehaviour.shouldRun(powered,
+    // pulsed)`), separate from each module's saved mode. Upstream's gated path
+    // still clears the active state and leaves the detector emission alone;
+    // nothing else of the tick runs, and no store can have changed.
+    let router_mode = read_router_redstone(&event.entity.nbt);
+    if !router_should_run(router_mode, signal, last_power) {
+        show_active(host, level, pos, false);
+        return;
+    }
     let facing = facing_at(&*host, level, pos);
     let router_items = items_per_operation(upgrades.stack());
     let dimension = level.dimension().id(&*host).unwrap_or_default();
@@ -2951,7 +4273,19 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
     let mut can_emit = false;
     // Distributor round-robin cursors chosen this cycle, saved after the loop.
     let mut dist_updates: Vec<(usize, usize)> = Vec::new();
+    // Creative Module round-robin cursors chosen this cycle, saved after the loop.
+    let mut creative_updates: Vec<(usize, usize)> = Vec::new();
+    // Filter Round Robin cursors advanced this cycle, saved after the loop.
+    let mut rr_updates: Vec<(usize, usize)> = Vec::new();
+    // XP Vacuum remainders left by this cycle, saved beside their modules.
+    let mut xp_updates: Vec<(usize, u32)> = Vec::new();
     for (slot_index, module) in modules.iter().enumerate() {
+        // `CompiledModule.checkRedstone` gates every module: a saved mode the
+        // router's signal does not satisfy skips it whole (no operation, no
+        // round-robin advance). The Extruders are exempt inside the method.
+        if !module.check_redstone(powered, pulsed) {
+            continue;
+        }
         // A module's Stack Augments override the router's count
         // (`CompiledModule.getItemsPerTick`); without one the router's is used.
         let items = module.items_per_operation(router_items);
@@ -3025,17 +4359,44 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
             // A void module acts on the router's own buffer wherever it is told to
             // point (`isDirectional` is false upstream), so the direction is not
             // resolved and no neighbour is read.
-            ModuleKind::Void => void_from_buffer(&*host, module, &mut event.entity, items),
+            ModuleKind::Void => void_from_buffer(&mut *host, module, &mut event.entity, items),
             // A player module works on its owner's inventory wherever the
             // owner stands (`isDirectional` is false upstream), so it runs
             // before any direction is resolved, like the void.
             ModuleKind::Player => player_operation(host, module, &mut event.entity, items),
+            // A creative module mints its saved filter stacks into the
+            // router's own buffer (`isDirectional` false upstream), so it
+            // runs before any direction is resolved too.
+            ModuleKind::Creative => {
+                let (ran, next) = creative_operation(host, module, &mut event.entity, items);
+                if let Some(next) = next {
+                    creative_updates.push((slot_index, next));
+                }
+                ran
+            }
             // A vacuum sweeps the dropped items in a box around the router; with no
             // direction that box is centred on the router itself, so it runs before
             // the direction is resolved (`isOmniDirectional`, and its own
             // `setupTargets` never returns an empty list).
             ModuleKind::Vacuum => {
-                vacuum_from_ground(host, level, pos, facing, module, &mut event.entity, items)
+                if module.xp_vacuum() {
+                    let (ran, xp_next) = xp_vacuum_from_ground(
+                        host,
+                        level,
+                        pos,
+                        facing,
+                        module,
+                        &mut event.entity,
+                        items,
+                        &dimension,
+                    );
+                    if let Some(next) = xp_next {
+                        xp_updates.push((slot_index, next));
+                    }
+                    ran
+                } else {
+                    vacuum_from_ground(host, level, pos, facing, module, &mut event.entity, items)
+                }
             }
             // A detector reads the buffer as it stands at its slot and emits
             // from the router block; like the vacuum it is omni-directional
@@ -3117,6 +4478,12 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
                     ModuleKind::Placer => {
                         place_from_buffer(host, level, step(pos, face), module, &mut event.entity)
                     }
+                    // An activator uses its buffer stack as a player would
+                    // on the first solid block its direction names within
+                    // reach (or in the air); with no direction it has no aim.
+                    ModuleKind::Activator => {
+                        activator_operation(host, level, pos, face, module, &mut event.entity)
+                    }
                     // An energy output pushes FE into the adjacent block its
                     // direction names (`CompiledEnergyOutputModule`); with no
                     // direction it has no target, like every directional module.
@@ -3159,7 +4526,8 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
                         face,
                         &mut ExtruderState {
                             distance: &mut extension[face],
-                            power: extruder_power,
+                            power: signal,
+                            behaviour: module.redstone(),
                         },
                     ),
                     // The Mk2 extruder is the same arm fed from its ghost
@@ -3174,7 +4542,8 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
                         face,
                         &mut ExtruderState {
                             distance: &mut extension[face],
-                            power: extruder_power,
+                            power: signal,
+                            behaviour: module.redstone(),
                         },
                     ),
                     _ => false,
@@ -3182,6 +4551,12 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
             }
         };
         worked |= ran;
+        // `Filter.cycleRoundRobin` runs on a successful operation only
+        // (`ModularRouterBlockEntity.java:452-457`): the next entry is saved
+        // into the module's entry, and a failed operation leaves it where it is.
+        if ran && let Some(next) = module.filter.next_round_robin() {
+            rr_updates.push((slot_index, next));
+        }
     }
     // The arm lengths are part of the router's save (upstream's extension data):
     // write them back whatever happened this tick, so an extended bridge survives
@@ -3196,6 +4571,18 @@ fn run_tick(host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
     // The distributors' round-robin cursors ride in their saved entries.
     for (slot, next) in dist_updates {
         set_dist_next_in_save(&mut event.entity.nbt, slot, next);
+    }
+    // The creative modules' cursors ride in theirs the same way.
+    for (slot, next) in creative_updates {
+        set_creative_next_in_save(&mut event.entity.nbt, slot, next);
+    }
+    // The filter round robin cursors ride in theirs too.
+    for (slot, next) in rr_updates {
+        set_rr_counter_in_save(&mut event.entity.nbt, slot, next);
+    }
+    // The XP Vacuum remainders ride beside their modules the same way.
+    for (slot, xp) in xp_updates {
+        set_xp_buffer_in_save(&mut event.entity.nbt, slot, xp);
     }
     publish_detector(host, level, pos, &dimension, emissions, can_emit);
     show_active(host, level, pos, worked);
@@ -3823,7 +5210,7 @@ fn edit_router(
         return false;
     }
     let mut patch = Compound::new();
-    for key in [KEY_MODULES, KEY_UPGRADES] {
+    for key in [KEY_MODULES, KEY_UPGRADES, KEY_REDSTONE_MODE] {
         if let Some(value) = data.get(&key.into()) {
             patch.insert(key.into(), value.clone());
         }
@@ -3914,7 +5301,22 @@ fn module_line(
     let list = if module.filter.is_empty() {
         "none".to_string()
     } else {
-        module.filter.items().join(",")
+        module
+            .filter
+            .entries()
+            .iter()
+            .map(|stack| match stack.smart_filter() {
+                Some(smart) => format!(
+                    "{}[{}]{}",
+                    stack.item,
+                    smart.entries().join(","),
+                    if smart.match_all() { " match-all" } else { "" }
+                ),
+                None if stack.count == 1 => stack.item.clone(),
+                None => format!("{} x{}", stack.item, stack.count),
+            })
+            .collect::<Vec<_>>()
+            .join(",")
     };
     let target = match module.direction.resolve(facing) {
         Some(face) => FACE_NAMES[face],
@@ -4046,12 +5448,27 @@ fn module_line(
         }
         _ => String::new(),
     };
-    // A fluid module's direction field is the module screen's; the readout
-    // names it the way the player module's is named.
+    // A fluid module's direction and two screen flags are the module
+    // screen's; the readout names them the way the player module's is named,
+    // each flag only when it is set (the defaults keep the line it had).
     let fluid = match module.kind {
         ModuleKind::Fluid | ModuleKind::FluidMk2 => {
-            format!(" fluid={}", module.fluid_settings().direction_name())
+            let settings = module.fluid_settings();
+            let mut text = format!(" fluid={}", settings.direction_name());
+            if settings.force_empty {
+                text.push_str(" force_empty=true");
+            }
+            if settings.regulate_absolute {
+                text.push_str(" regulate_absolute=true");
+            }
+            text
         }
+        _ => String::new(),
+    };
+    // An activator's action type is its module screen's first field; this
+    // port runs the default (ITEM_OR_BLOCK), so the line names it.
+    let activator = match module.kind {
+        ModuleKind::Activator => " action=item_or_block".to_string(),
         _ => String::new(),
     };
     // `CompiledModule.getItemsPerTick`: a module holding Stack Augments moves a
@@ -4068,6 +5485,13 @@ fn module_line(
         0 => String::new(),
         _ => format!(" regulate={}", module.regulation()),
     };
+    // `getRedstoneBehaviour`: the module screen's redstone button, shown only
+    // with a Redstone Augment. A module still in the default ALWAYS keeps the
+    // line it always had.
+    let redstone = match module.redstone() {
+        RedstoneBehaviour::Always => String::new(),
+        mode => format!(" redstone={}", mode.name()),
+    };
     let augments = if module.augments().is_empty() {
         String::new()
     } else {
@@ -4083,7 +5507,7 @@ fn module_line(
         format!(" augments {}", list.join(","))
     };
     format!(
-        "module {index} at {},{},{}: {} dir={} target={target}{at}{range}{fling}{breaker}{detect}{template}{distributor}{energy_distributor}{player}{fluid}{items}{regulate}{augments} filter {mode} {list}",
+        "module {index} at {},{},{}: {} dir={} target={target}{at}{range}{fling}{breaker}{detect}{template}{distributor}{energy_distributor}{player}{fluid}{activator}{items}{regulate}{redstone}{augments} filter {mode} {list}",
         pos[0],
         pos[1],
         pos[2],
@@ -4106,6 +5530,15 @@ fn summary_with_fluid(mut lines: Vec<String>, tank: &FluidStore) -> Vec<String> 
             tank.amount(),
             tank.capacity()
         ));
+    }
+    lines
+}
+
+/// The summary line with the router's own redstone mode appended: the mode
+/// that gates the whole operation tick (the router screen's redstone button).
+fn summary_with_redstone(mut lines: Vec<String>, mode: RedstoneBehaviour) -> Vec<String> {
+    if let Some(first) = lines.first_mut() {
+        first.push_str(&format!(", redstone={}", mode.name()));
     }
     lines
 }
@@ -4141,19 +5574,22 @@ fn readout(host: &mut dyn ServerHost, level: LevelRef, pos: Pos) -> Vec<String> 
         .block_entity(level, pos)
         .and_then(|entity| entity.item_slot(&*host, BUFFER_SLOT as u32).ok().flatten())
         .map(|stack| saved_stack(&*host, &stack));
-    summary_with_fluid(
-        describe(
-            pos,
-            facing,
-            active,
-            &modules,
-            buffer.as_ref(),
-            upgrades.speed(),
-            upgrades.stack(),
-            store.amount(upgrades.energy()),
-            energy_capacity(upgrades.energy()),
+    summary_with_redstone(
+        summary_with_fluid(
+            describe(
+                pos,
+                facing,
+                active,
+                &modules,
+                buffer.as_ref(),
+                upgrades.speed(),
+                upgrades.stack(),
+                store.amount(upgrades.energy()),
+                energy_capacity(upgrades.energy()),
+            ),
+            &read_fluid_store(&data),
         ),
-        &read_fluid_store(&data),
+        read_router_redstone(&data),
     )
 }
 
@@ -4173,7 +5609,7 @@ pub(crate) fn declare_commands(commands: &mut Vec<Command>) {
 /// player-chosen coordinates — and `install`/`upgrade`/`augment` add to it with no
 /// item cost — so they are gamemaster tools (level 2), as `/data` is; `info` is a
 /// readout.
-pub(crate) fn usages() -> [(&'static str, u8); 18] {
+pub(crate) fn usages() -> [(&'static str, u8); 21] {
     [
         ("modularrouters info <pos:block_pos>", 0),
         (
@@ -4187,6 +5623,10 @@ pub(crate) fn usages() -> [(&'static str, u8); 18] {
         ),
         (
             "modularrouters filter <pos:block_pos> <slot:integer> <mode:word> <item:text>",
+            2,
+        ),
+        (
+            "modularrouters smart <pos:block_pos> <slot:integer> <entry:integer> <mode:word> <text:text>",
             2,
         ),
         (
@@ -4205,6 +5645,11 @@ pub(crate) fn usages() -> [(&'static str, u8); 18] {
             "modularrouters regulate <pos:block_pos> <slot:integer> <amount:integer>",
             2,
         ),
+        (
+            "modularrouters redstone <pos:block_pos> <slot:integer> <mode:word>",
+            2,
+        ),
+        ("modularrouters redstone <pos:block_pos> <mode:word>", 2),
         (
             "modularrouters fling <pos:block_pos> <slot:integer> <speed:number> <pitch:number> <yaw:number>",
             2,
@@ -4238,7 +5683,7 @@ pub(crate) fn usages() -> [(&'static str, u8); 18] {
             2,
         ),
         (
-            "modularrouters fluid <pos:block_pos> <slot:integer> <direction:word>",
+            "modularrouters fluid <pos:block_pos> <slot:integer> <direction:word> [on:word]",
             2,
         ),
     ]
@@ -4281,7 +5726,7 @@ fn say(host: &mut dyn ServerHost, line: &str) {
     let _ = host.commands().feedback(Text::literal(line));
 }
 
-const USAGE: &str = "Usage: /modularrouters info|install|remove|direction|filter|upgrade|augment|regulate <x> <y> <z> …";
+const USAGE: &str = "Usage: /modularrouters info|install|remove|direction|filter|upgrade|augment|regulate|redstone <x> <y> <z> …";
 
 /// Run `/modularrouters info|install|remove|direction|filter`: the GUI's
 /// controls, as the harness and a player without the screen use them.
@@ -4345,6 +5790,19 @@ pub(crate) fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEv
             let line = set_filter(host, level, pos, slot, mode, item);
             say(host, &line);
         }
+        ["smart"] => {
+            let (Some(slot), Some(entry), Some(mode), Some(text)) = (
+                integer(invocation, "slot"),
+                integer(invocation, "entry"),
+                word(invocation, "mode"),
+                word(invocation, "text"),
+            ) else {
+                say(host, USAGE);
+                return Flow::Cancel;
+            };
+            let line = set_smart(host, level, pos, slot, entry, mode, text);
+            say(host, &line);
+        }
         ["upgrade"] => {
             let (Some(mode), Some(kind)) = (word(invocation, "mode"), word(invocation, "kind"))
             else {
@@ -4372,6 +5830,15 @@ pub(crate) fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEv
                 return Flow::Cancel;
             };
             let line = set_regulation(host, level, pos, slot, amount);
+            say(host, &line);
+        }
+        ["redstone"] => {
+            let mode = word(invocation, "mode");
+            let line = match (integer(invocation, "slot"), mode) {
+                (Some(slot), Some(mode)) => set_redstone(host, level, pos, slot, mode),
+                (None, Some(mode)) => set_router_redstone(host, level, pos, mode),
+                _ => USAGE.to_string(),
+            };
             say(host, &line);
         }
         ["fling"] => {
@@ -4459,7 +5926,7 @@ pub(crate) fn run_command(host: &mut dyn ServerHost, event: &mut RunModCommandEv
                 say(host, USAGE);
                 return Flow::Cancel;
             };
-            let line = set_fluid(host, level, pos, slot, direction);
+            let line = set_fluid(host, level, pos, slot, direction, word(invocation, "on"));
             say(host, &line);
         }
         ["player"] => {
@@ -4582,6 +6049,10 @@ fn set_filter(
         return "Usage: /modularrouters filter <x> <y> <z> <slot> <add|remove|whitelist|blacklist|clear> [item]"
             .to_string();
     };
+    // The item text is `id` or `id x<count>`: the count is the raw stack a
+    // Creative Module mints (its ghost slot's number without a GUI). Every
+    // other module tests only the id, so the count is inert there.
+    let (item, count) = split_count(item);
     let item = namespaced(item);
     // An id the item registry does not know cannot match anything, and the saved
     // list is rebuilt on every edit: validate before it is stored.
@@ -4592,40 +6063,49 @@ fn set_filter(
         return format!("Modular Router: no item '{item}' in this game");
     }
     let mut full = false;
+    let smart = SmartFilter::of(&item);
     let applied = edit_module(host, level, pos, slot, |module| {
-        let mut items = module.filter.items().to_vec();
+        let mut entries = module.filter.entries().to_vec();
         let whitelist = module.filter.whitelist();
-        let mut push = |items: &mut Vec<String>| {
-            if items.contains(&item) {
+        let mut push = |entries: &mut Vec<FilterEntry>| {
+            // One entry per id: naming it again replaces its saved count, or
+            // keeps a smart filter's saved entries.
+            if let Some(existing) = entries.iter_mut().find(|entry| entry.item == item) {
+                if existing.smart_filter().is_none() {
+                    existing.count = count;
+                }
                 return;
             }
-            if items.len() >= MAX_FILTER_ITEMS {
+            if entries.len() >= MAX_FILTER_ITEMS {
                 full = true;
                 return;
             }
-            items.push(item.clone());
+            entries.push(match &smart {
+                Some(kind) => FilterEntry::smart(&item, kind.clone()),
+                None => FilterEntry::new(&item, count),
+            });
         };
         match mode {
-            "add" => push(&mut items),
-            "remove" => items.retain(|entry| entry != &item),
+            "add" => push(&mut entries),
+            "remove" => entries.retain(|entry| entry.item != item),
             // A mode word also takes the item, as the GUI's list does.
             "whitelist" => {
-                push(&mut items);
-                module.filter = Filter::new(true, items);
+                push(&mut entries);
+                module.set_filter(Filter::stacks(true, entries));
                 return true;
             }
             "blacklist" => {
-                push(&mut items);
-                module.filter = Filter::new(false, items);
+                push(&mut entries);
+                module.set_filter(Filter::stacks(false, entries));
                 return true;
             }
             "clear" => {
-                module.filter = Filter::any();
+                module.set_filter(Filter::any());
                 return true;
             }
             _ => return false,
         }
-        module.filter = Filter::new(whitelist, items);
+        module.set_filter(Filter::stacks(whitelist, entries));
         true
     });
     if applied {
@@ -4634,6 +6114,107 @@ fn set_filter(
         format!("Modular Router: the filter list is full ({MAX_FILTER_ITEMS} items)")
     } else {
         "Modular Router: no module in that slot (or unknown filter mode)".to_string()
+    }
+}
+
+/// `/modularrouters smart <pos> <slot> <entry> <add|remove|clear> <text>`: the
+/// smart filter's own GUI (its list of regexes, mods, ...), for a player without
+/// the screen. `entry` is the filter entry's index in the module's filter list,
+/// as `/modularrouters info` numbers it.
+fn set_smart(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    slot: i32,
+    entry: i32,
+    mode: &str,
+    text: &str,
+) -> String {
+    let Ok(slot) = usize::try_from(slot) else {
+        return "Usage: /modularrouters smart <x> <y> <z> <slot> <entry> <add|remove|clear> <text>"
+            .to_string();
+    };
+    let Ok(index) = usize::try_from(entry) else {
+        return format!("Modular Router: '{entry}' is not a filter entry index");
+    };
+    let mut refusal: Option<String> = None;
+    let applied = edit_module(host, level, pos, slot, |module| {
+        let Some(held) = module.filter.entry_mut(index) else {
+            refusal = Some(format!(
+                "Modular Router: no filter entry {index} in that module"
+            ));
+            return false;
+        };
+        let Some(smart) = held.smart_filter_mut() else {
+            refusal = Some(format!(
+                "Modular Router: entry {index} ({}) is not a smart filter",
+                held.item
+            ));
+            return false;
+        };
+        let changed = match mode {
+            "add" => smart.add(text),
+            "remove" => smart.remove(text),
+            "clear" => {
+                smart.clear();
+                true
+            }
+            // The Inspection Filter's join mode (`ComparisonList.matchAll`,
+            // the filter GUI's toggle): `match all` or `match any`.
+            "match" => {
+                if !matches!(smart, SmartFilter::Inspection { .. }) {
+                    refusal = Some(format!(
+                        "Modular Router: entry {index} ({}) has no match mode",
+                        held.item
+                    ));
+                    return false;
+                }
+                match text.trim() {
+                    "all" => {
+                        let changed = !smart.match_all();
+                        smart.set_match_all(true);
+                        changed
+                    }
+                    "any" => {
+                        let changed = smart.match_all();
+                        smart.set_match_all(false);
+                        changed
+                    }
+                    _ => {
+                        refusal = Some(format!(
+                            "Modular Router: unknown match mode '{text}' (all or any)"
+                        ));
+                        return false;
+                    }
+                }
+            }
+            _ => {
+                refusal = Some(format!(
+                    "Modular Router: unknown mode '{mode}' (add, remove, clear or match)"
+                ));
+                return false;
+            }
+        };
+        if !changed {
+            refusal = Some(match mode {
+                "add" => format!(
+                    "Modular Router: '{text}' is already in that filter (or its list is full, {})",
+                    smart.limit()
+                ),
+                "remove" => format!("Modular Router: '{text}' is not in that filter"),
+                "match" => format!("Modular Router: the match mode is already '{text}'"),
+                _ => format!("Modular Router: nothing changed in entry {index}"),
+            });
+            return false;
+        }
+        true
+    });
+    if applied {
+        format!("Modular Router: slot {slot} filter entry {index} updated")
+    } else {
+        refusal.unwrap_or_else(|| {
+            "Modular Router: no module in that slot (or unknown filter mode)".to_string()
+        })
     }
 }
 
@@ -4786,19 +6367,76 @@ fn set_distributor(
     }
 }
 
-/// `/modularrouters fluid <pos> <slot> <to_router|from_router>`: the module
-/// screen's direction field for a Fluid Module, keeping any saved cap.
+/// The two words a settings toggle takes.
+fn switch(word: &str) -> Option<bool> {
+    match word {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// `/modularrouters fluid <pos> <slot> <to_router|from_router>` and
+/// `/modularrouters fluid <pos> <slot> <force_empty|regulate_absolute> <on|off>`:
+/// the Fluid Module screen's direction field and its two toggles, keeping
+/// every other saved field.
 fn set_fluid(
     host: &mut dyn ServerHost,
     level: LevelRef,
     pos: Pos,
     slot: i32,
     direction: &str,
+    on: Option<&str>,
 ) -> String {
     let Ok(slot) = usize::try_from(slot) else {
-        return "Usage: /modularrouters fluid <x> <y> <z> <slot> <to_router|from_router>"
+        return "Usage: /modularrouters fluid <x> <y> <z> <slot> <to_router|from_router|force_empty on|off|regulate_absolute on|off>"
             .to_string();
     };
+    // A flag toggle: the module screen's Force Empty and mB/% buttons.
+    if matches!(direction, "force_empty" | "regulate_absolute") {
+        let Some(on) = on.and_then(switch) else {
+            return "Modular Router: use on or off".to_string();
+        };
+        let mut refused = false;
+        let mut no_augment = false;
+        let applied = edit_module(host, level, pos, slot, |module| {
+            if !matches!(module.kind, ModuleKind::Fluid | ModuleKind::FluidMk2) {
+                refused = true;
+                return false;
+            }
+            // The mB/% button is shown only while the regulator field is,
+            // i.e. with a Regulator Augment (the screen's own gate).
+            if direction == "regulate_absolute"
+                && module.augments().count(&AugmentKind::Regulator) == 0
+            {
+                no_augment = true;
+                return false;
+            }
+            let mut settings = module.fluid_settings();
+            if direction == "force_empty" {
+                settings.force_empty = on;
+            } else {
+                settings.regulate_absolute = on;
+            }
+            module.set_fluid_settings(settings);
+            true
+        });
+        return if applied {
+            format!(
+                "Modular Router: slot {slot} fluid {direction} {}",
+                if on { "on" } else { "off" }
+            )
+        } else if refused {
+            format!("Modular Router: the module in slot {slot} is not a fluid module")
+        } else if no_augment {
+            format!("Modular Router: module {slot} has no regulator augment")
+        } else {
+            "Modular Router: no module in that slot".to_string()
+        };
+    }
+    if on.is_some() {
+        return "Modular Router: on or off follows force_empty or regulate_absolute".to_string();
+    }
     let Some(parsed) = FluidSettings::from_name(direction) else {
         return "Unknown fluid direction: to_router or from_router".to_string();
     };
@@ -4885,7 +6523,7 @@ fn set_upgrade(
     }
 }
 
-/// `/modularrouters augment <pos> <slot> <add|remove> <range_up|range_down|stack|regulator>`:
+/// `/modularrouters augment <pos> <slot> <add|remove> <range_up|range_down|stack|regulator|filter_round_robin|redstone|mimic|pickup_delay|fast_pickup|xp_vacuum|pushing>`:
 /// the module screen's four augment slots, for a player without the screen (the
 /// sneak-right-click path is the other half, in [`right_click`]).
 fn set_augment(
@@ -4901,7 +6539,8 @@ fn set_augment(
             .to_string();
     };
     let Some(kind) = AugmentKind::from_name(augment) else {
-        return "Unknown augment: range_up, range_down, stack or regulator".to_string();
+        return "Unknown augment: range_up, range_down, stack, regulator, filter_round_robin, redstone, mimic, pickup_delay, fast_pickup, xp_vacuum or pushing"
+            .to_string();
     };
     match mode {
         "add" => add_augment(host, level, pos, slot, &kind),
@@ -5075,6 +6714,78 @@ fn set_regulation(
         format!("Modular Router: module {slot} {already}")
     } else {
         format!("Modular Router: module {slot} has no regulator augment")
+    }
+}
+
+/// `/modularrouters redstone`: save a module's redstone mode, the module
+/// screen's redstone button. That button is shown only with a Redstone Augment
+/// installed, so the command refuses without one, as the regulate command does
+/// without a Regulator.
+fn set_redstone(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: Pos,
+    slot: i32,
+    mode: &str,
+) -> String {
+    let Ok(slot) = usize::try_from(slot) else {
+        return "Usage: /modularrouters redstone <x> <y> <z> <slot> <always|low|high|never|pulse>"
+            .to_string();
+    };
+    let Some(mode) = RedstoneBehaviour::from_name(mode) else {
+        return "Unknown redstone mode: always, low, high, never or pulse".to_string();
+    };
+    let mut found = false;
+    let mut had_augment = false;
+    let applied = edit_module(host, level, pos, slot, |module| {
+        found = true;
+        if module.augments().count(&AugmentKind::Redstone) == 0 {
+            return false;
+        }
+        had_augment = true;
+        module.set_redstone(mode);
+        true
+    });
+    if applied {
+        format!(
+            "Modular Router: module {slot} redstone mode {}",
+            mode.name()
+        )
+    } else if !found {
+        format!("Modular Router: no module in slot {slot}")
+    } else if had_augment {
+        format!(
+            "Modular Router: module {slot} is already in {} mode",
+            mode.name()
+        )
+    } else {
+        format!("Modular Router: module {slot} has no redstone augment")
+    }
+}
+
+/// `/modularrouters redstone <pos> <mode>`: save the router's own redstone mode,
+/// the router screen's redstone button, which gates the whole operation tick.
+/// The module form `<pos> <slot> <mode>` above is unchanged and keeps its own
+/// saved entry; this one writes the router compound's top-level `Redstone` key.
+fn set_router_redstone(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, mode: &str) -> String {
+    let Some(mode) = RedstoneBehaviour::from_name(mode) else {
+        return "Unknown redstone mode: always, low, high, never or pulse".to_string();
+    };
+    let mut found = false;
+    let applied = edit_router(host, level, pos, |nbt| {
+        found = true;
+        if read_router_redstone(nbt) == mode {
+            return false;
+        }
+        nbt.insert(KEY_REDSTONE_MODE.into(), Tag::String(mode.name().into()));
+        true
+    });
+    if applied {
+        format!("Modular Router: redstone mode {}", mode.name())
+    } else if !found {
+        format!("No Modular Router at {},{},{}", pos[0], pos[1], pos[2])
+    } else {
+        format!("Modular Router: already in {} mode", mode.name())
     }
 }
 
@@ -5336,6 +7047,7 @@ fn namespaced(item: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::FLUID_TANK_CAPACITY;
 
     fn puller(direction: Relative, filter: Filter) -> Module {
         Module::new(ModuleKind::PullerMk1, direction, filter)
@@ -5348,7 +7060,7 @@ mod tests {
     #[test]
     fn the_readout_is_open_and_every_mutation_is_operator_gated() {
         let usages = usages();
-        assert_eq!(usages.len(), 18);
+        assert_eq!(usages.len(), 21);
         for (usage, level) in usages {
             let expected = if usage.contains(" info ") { 0 } else { 2 };
             assert_eq!(level, expected, "{usage}");
@@ -6594,6 +8306,24 @@ mod tests {
     }
 
     #[test]
+    fn an_xp_vacuums_buffered_points_survive_the_save_round_trip() {
+        let mut nbt = Compound::new();
+        let module =
+            Module::new(ModuleKind::Vacuum, Relative::None, Filter::any()).with_xp_buffer(12);
+        write_modules(&mut nbt, std::slice::from_ref(&module));
+        let read = read_modules(&nbt);
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].xp_buffer(), 12);
+        // A module with no buffered XP writes no key.
+        let plain = Module::new(ModuleKind::Vacuum, Relative::None, Filter::any());
+        write_modules(&mut nbt, std::slice::from_ref(&plain));
+        assert_eq!(read_modules(&nbt)[0].xp_buffer(), 0);
+        // The tick's targeted write lands on the same entry.
+        set_xp_buffer_in_save(&mut nbt, 0, 9);
+        assert_eq!(read_modules(&nbt)[0].xp_buffer(), 9);
+    }
+
+    #[test]
     fn a_distributor_module_line_names_its_targets_and_strategy() {
         // The module screen's target list and strategy buttons have no GUI here;
         // the readout is their stand-in.
@@ -6689,6 +8419,208 @@ mod tests {
             read[0].targets().len(),
             crate::runtime::DISTRIBUTOR_MAX_TARGETS
         );
+    }
+
+    #[test]
+    fn a_filter_round_robin_modules_counter_survives_the_save() {
+        // The round-robin cursor sits beside the filter in the module entry
+        // (`RrCounter`, upstream's `RR_COUNTER` data component on the module
+        // stack), and the augment in `Augments` is what makes the filter test
+        // one entry at a time.
+        let mut module = Module::new(
+            ModuleKind::PullerMk1,
+            Relative::Front,
+            Filter::new(
+                true,
+                vec!["minecraft:stone".into(), "minecraft:dirt".into()],
+            ),
+        )
+        .with_augments(Augments::new(vec![
+            Augment::new(AugmentKind::FilterRoundRobin, 1).expect("one augment"),
+        ]));
+        assert!(module.filter.round_robin());
+        module.filter.set_rr_counter(1);
+        let mut nbt = Compound::new();
+        write_modules(&mut nbt, std::slice::from_ref(&module));
+        let read = read_modules(&nbt);
+        assert_eq!(read.len(), 1);
+        assert!(read[0].filter.round_robin());
+        assert_eq!(read[0].filter.rr_counter(), 1);
+        // A module with no augment and no cursor writes neither key.
+        let plain = Module::new(ModuleKind::PullerMk1, Relative::Front, Filter::any());
+        let mut nbt = Compound::new();
+        write_modules(&mut nbt, std::slice::from_ref(&plain));
+        let saved = read_modules(&nbt);
+        assert!(!saved[0].filter.round_robin());
+        assert_eq!(saved[0].filter.rr_counter(), 0);
+    }
+
+    #[test]
+    fn a_modules_raw_filter_stacks_survive_the_save() {
+        // The Creative Module's filter is raw stacks with counts (upstream
+        // `shouldStoreRawFilterItems`): a count-1 entry keeps the string form an
+        // older save wrote, anything else is a compound, and both read back.
+        use crate::runtime::FilterEntry;
+        let module = Module::new(
+            ModuleKind::Creative,
+            Relative::None,
+            Filter::stacks(
+                true,
+                vec![
+                    FilterEntry::new("minecraft:stone", 1),
+                    FilterEntry::new("minecraft:dirt", 5),
+                ],
+            ),
+        );
+        let mut nbt = Compound::new();
+        write_modules(&mut nbt, std::slice::from_ref(&module));
+        let Some(Tag::List(entries)) = nbt.get(&KEY_MODULES.into()) else {
+            panic!("the module list is written");
+        };
+        let Tag::Compound(entry) = &entries[0] else {
+            panic!("a module entry is a compound");
+        };
+        let Some(Tag::List(filter)) = entry.get(&MODULE_FILTER.into()) else {
+            panic!("the filter is written");
+        };
+        assert!(
+            matches!(filter[0], Tag::String(_)),
+            "a count-1 entry keeps the string form an older save wrote"
+        );
+        assert!(matches!(filter[1], Tag::Compound(_)));
+        let read = read_modules(&nbt);
+        assert_eq!(read[0].filter.entries()[0].count, 1);
+        assert_eq!(read[0].filter.entries()[1].count, 5);
+        assert_eq!(read[0].filter.entries()[1].item, "minecraft:dirt");
+    }
+
+    #[test]
+    fn a_modules_smart_filter_entries_survive_the_save() {
+        // A smart filter (the Regex Filter) in a module's filter slot saves its
+        // item id and its entries beside it (`regex`), the way upstream keeps
+        // them in the filter item's FILTER_STRINGS data component.
+        use crate::runtime::SmartFilter;
+        let mut smart =
+            SmartFilter::of("modularrouters:regex_filter").expect("a known smart filter");
+        assert!(smart.add("_ore$"));
+        let module = Module::new(
+            ModuleKind::PullerMk1,
+            Relative::Front,
+            Filter::stacks(
+                true,
+                vec![FilterEntry::smart("modularrouters:regex_filter", smart)],
+            ),
+        );
+        let mut nbt = Compound::new();
+        write_modules(&mut nbt, std::slice::from_ref(&module));
+        let read = read_modules(&nbt);
+        assert_eq!(read.len(), 1);
+        let entry = &read[0].filter.entries()[0];
+        assert_eq!(entry.item, "modularrouters:regex_filter");
+        assert_eq!(
+            entry.smart_filter(),
+            Some(&SmartFilter::Regex(vec!["_ore$".to_string()]))
+        );
+        assert!(read[0].filter.accepts("minecraft:iron_ore"));
+        assert!(!read[0].filter.accepts("minecraft:iron_ingot"));
+        // The mod filter's namespace list round-trips the same way.
+        let mut mods = SmartFilter::of("modularrouters:mod_filter").expect("a known smart filter");
+        assert!(mods.add("minecraft"));
+        let module = Module::new(
+            ModuleKind::SenderMk1,
+            Relative::Front,
+            Filter::stacks(
+                true,
+                vec![FilterEntry::smart("modularrouters:mod_filter", mods)],
+            ),
+        );
+        let mut nbt = Compound::new();
+        write_modules(&mut nbt, std::slice::from_ref(&module));
+        let read = read_modules(&nbt);
+        assert_eq!(
+            read[0].filter.entries()[0].smart_filter(),
+            Some(&SmartFilter::Mod(vec!["minecraft".to_string()]))
+        );
+        assert!(read[0].filter.accepts("minecraft:stone"));
+        assert!(!read[0].filter.accepts("modularrouters:regex_filter"));
+        // The bulk filter's id list and the tag filter's tag list round-trip
+        // under their own keys (`bulk`, `tags`); a resolved tag member list is
+        // a cache and is never written.
+        let mut bulk =
+            SmartFilter::of("modularrouters:bulk_item_filter").expect("a known smart filter");
+        assert!(bulk.add("minecraft:stone"));
+        assert!(bulk.add("minecraft:dirt"));
+        let mut tag = SmartFilter::of("modularrouters:tag_filter").expect("a known smart filter");
+        assert!(tag.add("minecraft:logs"));
+        tag.set_tag_members(vec!["minecraft:oak_log".to_string()]);
+        let module = Module::new(
+            ModuleKind::Void,
+            Relative::None,
+            Filter::stacks(
+                true,
+                vec![
+                    FilterEntry::smart("modularrouters:bulk_item_filter", bulk),
+                    FilterEntry::smart("modularrouters:tag_filter", tag),
+                ],
+            ),
+        );
+        let mut nbt = Compound::new();
+        write_modules(&mut nbt, std::slice::from_ref(&module));
+        let read = read_modules(&nbt);
+        assert_eq!(
+            read[0].filter.entries()[0].smart_filter(),
+            Some(&SmartFilter::Bulk(vec![
+                "minecraft:stone".to_string(),
+                "minecraft:dirt".to_string()
+            ]))
+        );
+        assert_eq!(
+            read[0].filter.entries()[1].smart_filter(),
+            Some(&SmartFilter::Tag {
+                tags: vec!["minecraft:logs".to_string()],
+                members: Vec::new()
+            }),
+            "the members are resolved from the game's tags at match time, not saved"
+        );
+        // The inspection filter saves its comparisons under `inspection` and
+        // its join mode beside them (`match_all`, upstream's
+        // `ComparisonList.matchAll`).
+        let mut inspection =
+            SmartFilter::of("modularrouters:inspection_filter").expect("a known smart filter");
+        assert!(inspection.add("durability lt 50"));
+        assert!(inspection.add("food ge 4"));
+        inspection.set_match_all(true);
+        let module = Module::new(
+            ModuleKind::Void,
+            Relative::None,
+            Filter::stacks(
+                true,
+                vec![FilterEntry::smart(
+                    "modularrouters:inspection_filter",
+                    inspection,
+                )],
+            ),
+        );
+        let mut nbt = Compound::new();
+        write_modules(&mut nbt, std::slice::from_ref(&module));
+        let read = read_modules(&nbt);
+        assert_eq!(
+            read[0].filter.entries()[0].smart_filter(),
+            Some(&SmartFilter::Inspection {
+                comparisons: vec!["durability lt 50".to_string(), "food ge 4".to_string()],
+                match_all: true
+            })
+        );
+    }
+
+    #[test]
+    fn inspection_percentages_are_whole_numbers_with_the_zero_guard() {
+        // `InspectionSubject.asPercentage`: whole percent, and 0 for a zero
+        // maximum (upstream's issue-82 guard).
+        assert_eq!(percent(50, 250), 20);
+        assert_eq!(percent(250, 250), 100);
+        assert_eq!(percent(0, 250), 0);
+        assert_eq!(percent(5, 0), 0);
     }
 
     #[test]
@@ -6972,6 +8904,53 @@ mod tests {
     }
 
     #[test]
+    fn a_fluid_modules_two_flags_survive_the_save_and_ride_its_line() {
+        // `FluidModuleSettings.force_empty`/`regulate_absolute` ride beside the
+        // direction and the cap in the `Fluid` compound; each field defaults on
+        // its own (the record codec's `optionalFieldOf`), and the module line
+        // names a flag only while it is set.
+        use crate::runtime::{FluidSettings, FluidStore};
+        let module = Module::new(ModuleKind::Fluid, Relative::Front, Filter::any())
+            .with_fluid_settings(FluidSettings::new(true, 0).with_flags(true, true));
+        let mut nbt = Compound::new();
+        write_modules(&mut nbt, std::slice::from_ref(&module));
+        let read = read_modules(&nbt);
+        assert_eq!(read[0].fluid_settings(), module.fluid_settings());
+
+        let lines = describe(
+            [421, 100, 0],
+            Facing::West,
+            false,
+            &[read[0].clone()],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
+        let lines = summary_with_fluid(lines, &FluidStore::default());
+        assert!(
+            lines[1].contains("fluid=to_router force_empty=true regulate_absolute=true"),
+            "{}",
+            lines[1]
+        );
+
+        // A compound naming the flags but no direction keeps them: the
+        // direction defaults per field, as the codec's does.
+        let mut entry = Compound::new();
+        entry.insert(MODULE_ITEM.into(), Tag::String(ModuleKind::FLUID.into()));
+        let mut fluid = Compound::new();
+        fluid.insert(FLUID_FORCE_EMPTY.into(), Tag::Byte(1));
+        entry.insert(MODULE_FLUID.into(), Tag::Compound(fluid));
+        let mut nbt = Compound::new();
+        nbt.insert(KEY_MODULES.into(), Tag::List(vec![Tag::Compound(entry)]));
+        let read = read_modules(&nbt);
+        assert!(read[0].fluid_settings().force_empty);
+        assert!(!read[0].fluid_settings().regulate_absolute);
+        assert!(read[0].fluid_settings().to_router);
+    }
+
+    #[test]
     fn a_fluid_module_mk2s_target_and_direction_survive_the_save() {
         // The Mk2's selected block rides the single `Target` entry (its
         // `getMaxTargets` is one, so no list) beside its `Fluid` settings:
@@ -7011,5 +8990,237 @@ mod tests {
             "module 0 at 462,100,0: modularrouters:fluid_module_2 dir=none target=none \
              at=462,100,-10 range=12 fluid=from_router filter blacklist none"
         );
+    }
+
+    #[test]
+    fn an_activators_readout_names_its_reach_and_default_action() {
+        // The Activator's settings live on the module item upstream
+        // (`ACTIVATOR_SETTINGS`, default ITEM_OR_BLOCK/LEVEL); this port
+        // runs the default, so the readout names the reach and the action
+        // the way the module screen's fields would.
+        let module = Module::new(ModuleKind::Activator, Relative::Front, Filter::any());
+        let lines = describe(
+            [482, 100, 0],
+            Facing::North,
+            false,
+            &[module],
+            None,
+            0,
+            0,
+            0,
+            0,
+        );
+        assert_eq!(
+            lines[1],
+            "module 0 at 482,100,0: modularrouters:activator_module dir=front target=north \
+             range=5 action=item_or_block filter blacklist none"
+        );
+    }
+
+    #[test]
+    fn a_modules_saved_redstone_mode_survives_the_save() {
+        // `ModuleSettings.redstoneBehaviour` rides on the module stack
+        // upstream; this port saves it in the module's entry as `Redstone`.
+        let mut nbt = Compound::new();
+        let module = Module::new(ModuleKind::PullerMk1, Relative::Front, Filter::any())
+            .with_redstone(RedstoneBehaviour::High);
+        write_modules(&mut nbt, &[module]);
+        let read = read_modules(&nbt);
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].redstone(), RedstoneBehaviour::High);
+        // The default is not written: an old save reads ALWAYS.
+        let mut plain = Compound::new();
+        write_modules(
+            &mut plain,
+            &[Module::new(
+                ModuleKind::PullerMk1,
+                Relative::Front,
+                Filter::any(),
+            )],
+        );
+        let read_plain = read_modules(&plain);
+        assert_eq!(read_plain[0].redstone(), RedstoneBehaviour::Always);
+    }
+
+    #[test]
+    fn a_routers_redstone_mode_rides_its_save_and_survives_the_clamp() {
+        // The router's own mode (`ModularRouterBlockEntity.NBT_REDSTONE_MODE`,
+        // the router screen's redstone button) is a top-level key of its
+        // compound; an absent or unknown name is ALWAYS, as `forValue` reads it.
+        let mut nbt = Compound::new();
+        assert_eq!(read_router_redstone(&nbt), RedstoneBehaviour::Always);
+        nbt.insert(KEY_REDSTONE_MODE.into(), Tag::String("high".into()));
+        assert_eq!(read_router_redstone(&nbt), RedstoneBehaviour::High);
+        nbt.insert(KEY_REDSTONE_MODE.into(), Tag::String("nonsense".into()));
+        assert_eq!(read_router_redstone(&nbt), RedstoneBehaviour::Always);
+        // Slice 39's placement clamp drops the transient last-power baseline
+        // and keeps the router's mode, so a broken and re-placed router comes
+        // back in the mode it was set to.
+        nbt.insert(KEY_REDSTONE_MODE.into(), Tag::String("low".into()));
+        nbt.insert(KEY_LAST_POWER.into(), Tag::Int(9));
+        assert!(clamp_router_save(&mut nbt));
+        assert_eq!(read_router_redstone(&nbt), RedstoneBehaviour::Low);
+        assert!(!nbt.contains_key(&KEY_LAST_POWER.into()));
+    }
+
+    #[test]
+    fn a_placed_router_keeps_its_saved_contents_within_its_capacity() {
+        // A save from a wider build (or a hand-edited item): twelve modules,
+        // one of them with six augment slots, seven upgrade slots, FE and fluid
+        // past what the router can hold, and the transient last-power baseline.
+        // Placing it must keep the contents and cut them to this router's
+        // capacity, as `ModularRouterBlockEntity.loadAdditional` reads each
+        // handler through its own limit.
+        let mut module_entry = Compound::new();
+        module_entry.insert(
+            MODULE_ITEM.into(),
+            Tag::String(ModuleKind::PullerMk1.item().into()),
+        );
+        module_entry.insert(MODULE_DIR.into(), Tag::String("front".into()));
+        module_entry.insert(MODULE_WHITELIST.into(), Tag::Byte(0));
+        module_entry.insert(MODULE_FILTER.into(), Tag::List(Vec::new()));
+        let augments: Vec<Tag> = (0..6)
+            .map(|_| {
+                let mut slot = Compound::new();
+                slot.insert(
+                    AUGMENT_ITEM.into(),
+                    Tag::String(AugmentKind::RangeUp.item().into()),
+                );
+                slot.insert(AUGMENT_COUNT.into(), Tag::Int(1));
+                Tag::Compound(slot)
+            })
+            .collect();
+        module_entry.insert(MODULE_AUGMENTS.into(), Tag::List(augments));
+        let mut nbt = Compound::new();
+        nbt.insert(
+            KEY_MODULES.into(),
+            Tag::List(vec![Tag::Compound(module_entry); 12]),
+        );
+        let mut upgrade = Compound::new();
+        upgrade.insert(
+            UPGRADE_ITEM.into(),
+            Tag::String(UpgradeKind::Energy.item().into()),
+        );
+        upgrade.insert(UPGRADE_COUNT.into(), Tag::Int(1));
+        nbt.insert(
+            KEY_UPGRADES.into(),
+            Tag::List(vec![Tag::Compound(upgrade); 7]),
+        );
+        nbt.insert(KEY_ENERGY.into(), Tag::Int(600_000));
+        nbt.insert(KEY_FLUID.into(), Tag::String("minecraft:water".into()));
+        nbt.insert(KEY_FLUID_AMOUNT.into(), Tag::Int(5_000));
+        nbt.insert(KEY_LAST_POWER.into(), Tag::Int(7));
+
+        assert!(
+            clamp_router_save(&mut nbt),
+            "a save past the router's capacity is clamped"
+        );
+        let modules = read_modules(&nbt);
+        assert_eq!(modules.len(), MODULE_SLOTS, "at most nine modules");
+        let Some(Tag::List(entries)) = nbt.get(&KEY_MODULES.into()) else {
+            panic!("the clamped save keeps its Modules list");
+        };
+        let Tag::Compound(first) = &entries[0] else {
+            panic!("a module entry is a compound");
+        };
+        assert_eq!(
+            read_augments(first).used(),
+            AUGMENT_SLOTS,
+            "at most four augments per module"
+        );
+        assert_eq!(
+            read_upgrades(&nbt).used(),
+            UPGRADE_SLOTS,
+            "at most five upgrade slots"
+        );
+        let energy = read_energy_store(&nbt);
+        let slots = u32::try_from(UPGRADE_SLOTS).expect("five upgrade slots fit in u32");
+        assert_eq!(
+            energy.stored,
+            energy_capacity(slots),
+            "the visible FE is the five Energy Upgrades' capacity"
+        );
+        assert_eq!(
+            energy.excess,
+            600_000 - energy_capacity(slots),
+            "the charge above it is stowed, as the buffer's own excess is"
+        );
+        assert_eq!(
+            read_fluid_store(&nbt).amount(),
+            FLUID_TANK_CAPACITY,
+            "the tank holds one bucket"
+        );
+        assert!(
+            !nbt.contains_key(&KEY_LAST_POWER.into()),
+            "the load resets the redstone edge baseline"
+        );
+
+        // A plain router's save carries nothing to clamp and is left untouched.
+        let mut plain = Compound::new();
+        assert!(!clamp_router_save(&mut plain));
+        assert!(
+            plain.is_empty(),
+            "no empty list is written into a plain save"
+        );
+    }
+
+    #[test]
+    fn a_router_item_carries_its_saved_compound_as_vanilla_block_entity_data() {
+        // The payload is vanilla's `minecraft:block_entity_data` component, the
+        // one `BlockItem.updateCustomBlockEntityTag` applies on placement, and
+        // its `id` must name the block entity type or `TypedEntityData` refuses
+        // it. The router's own saved fields travel unchanged.
+        let mut nbt = Compound::new();
+        nbt.insert(KEY_ENERGY.into(), Tag::Int(1_000));
+        let patch = router_patch(&nbt);
+        let Some(Tag::Compound(payload)) = patch.get(&BLOCK_ENTITY_DATA.into()) else {
+            panic!("the patch has no {BLOCK_ENTITY_DATA}");
+        };
+        assert_eq!(
+            payload.get(&"id".into()),
+            Some(&Tag::String(ROUTER_TYPE.into())),
+            "TypedEntityData loads a payload only when its id names the block entity"
+        );
+        assert_eq!(
+            payload.get(&KEY_ENERGY.into()),
+            Some(&Tag::Int(1_000)),
+            "the router's saved fields travel unchanged"
+        );
+    }
+
+    #[test]
+    fn a_router_save_within_its_capacity_is_left_alone() {
+        // One module, one Energy Upgrade (50,000 FE), 500 FE and 250 mB held:
+        // every handler is inside its limit, so placing it rewrites nothing.
+        let mut module_entry = Compound::new();
+        module_entry.insert(
+            MODULE_ITEM.into(),
+            Tag::String(ModuleKind::PullerMk1.item().into()),
+        );
+        module_entry.insert(MODULE_DIR.into(), Tag::String("front".into()));
+        module_entry.insert(MODULE_WHITELIST.into(), Tag::Byte(0));
+        module_entry.insert(MODULE_FILTER.into(), Tag::List(Vec::new()));
+        let mut upgrade = Compound::new();
+        upgrade.insert(
+            UPGRADE_ITEM.into(),
+            Tag::String(UpgradeKind::Energy.item().into()),
+        );
+        upgrade.insert(UPGRADE_COUNT.into(), Tag::Int(1));
+        let mut nbt = Compound::new();
+        nbt.insert(
+            KEY_MODULES.into(),
+            Tag::List(vec![Tag::Compound(module_entry)]),
+        );
+        nbt.insert(KEY_UPGRADES.into(), Tag::List(vec![Tag::Compound(upgrade)]));
+        nbt.insert(KEY_ENERGY.into(), Tag::Int(500));
+        nbt.insert(KEY_ENERGY_EXCESS.into(), Tag::Int(0));
+        nbt.insert(KEY_FLUID.into(), Tag::String("minecraft:water".into()));
+        nbt.insert(KEY_FLUID_AMOUNT.into(), Tag::Int(250));
+        let before = nbt.clone();
+        assert!(
+            !clamp_router_save(&mut nbt),
+            "nothing is past this router's capacity"
+        );
+        assert_eq!(nbt, before, "a save within capacity is not rewritten");
     }
 }

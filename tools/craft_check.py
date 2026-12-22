@@ -3,7 +3,7 @@
 
 Called by `tools/e2e.sh` with the open game's control socket. The harness's
 crafting table exposes the 3x3 grid as slots 100-108 (row-major) and the result
-as 200 (`ctl screen`). For each of the twenty-three carried recipes this:
+as 200 (`ctl screen`). For each of the forty-five carried recipes this:
 
 1. replaces the table (a fresh block entity, so a stale grid cannot leak in)
    and clears the inventory;
@@ -14,7 +14,7 @@ as 200 (`ctl screen`). For each of the twenty-three carried recipes this:
 6. asserts the grid is empty (or holds exactly the recipe's vanilla crafting
    remainder) and the recipe's distinctive ingredient was consumed.
 
-Sixteen deliberately wrong patterns must leave the result empty, so the check cannot
+Thirty-seven deliberately wrong patterns must leave the result empty, so the check cannot
 pass on a table that crafts whatever it is handed. Exits 1 on the first
 mismatch, printing the observed result.
 
@@ -46,6 +46,13 @@ RANGE_UP = "modularrouters:range_up_augment"
 RANGE_DOWN = "modularrouters:range_down_augment"
 STACK_AUGMENT = "modularrouters:stack_augment"
 REGULATOR_AUGMENT = "modularrouters:regulator_augment"
+FILTER_ROUND_ROBIN_AUGMENT = "modularrouters:filter_round_robin_augment"
+REDSTONE_AUGMENT = "modularrouters:redstone_augment"
+MIMIC_AUGMENT = "modularrouters:mimic_augment"
+PICKUP_DELAY_AUGMENT = "modularrouters:pickup_delay_augment"
+FAST_PICKUP_AUGMENT = "modularrouters:fast_pickup_augment"
+XP_VACUUM_AUGMENT = "modularrouters:xp_vacuum_augment"
+PUSHING_AUGMENT = "modularrouters:pushing_augment"
 VOID_MODULE = "modularrouters:void_module"
 DROPPER_MODULE = "modularrouters:dropper_module"
 VACUUM_MODULE = "modularrouters:vacuum_module"
@@ -63,6 +70,12 @@ ENERGY_UPGRADE = "modularrouters:energy_upgrade"
 FLUID_MODULE = "modularrouters:fluid_module"
 FLUID2_MODULE = "modularrouters:fluid_module_2"
 FLUID_UPGRADE = "modularrouters:fluid_upgrade"
+ACTIVATOR_MODULE = "modularrouters:activator_module"
+BULK_FILTER = "modularrouters:bulk_item_filter"
+TAG_FILTER = "modularrouters:tag_filter"
+REGEX_FILTER = "modularrouters:regex_filter"
+MOD_FILTER = "modularrouters:mod_filter"
+INSPECTION_FILTER = "modularrouters:inspection_filter"
 
 
 def main() -> int:
@@ -182,7 +195,7 @@ def main() -> int:
     def every(*slots):
         return list(slots)
 
-    # --- the four recipes the package carries ---------------------------------
+    # --- the recipes the package carries --------------------------------------
     check(
         "blank module: redstone over 3 paper over 3 gold nuggets, six at a time",
         [("minecraft:redstone", 1), ("minecraft:paper", 3), ("minecraft:gold_nugget", 3)],
@@ -385,6 +398,156 @@ def main() -> int:
             (AUGMENT_CORE, every(GRID["mm"])),
         ],
         REGULATOR_AUGMENT, 1, "minecraft:comparator",
+    )
+    # The Filter Round Robin Augment: an augment core and a clock, shapeless
+    # (the 13.2.7 jar's recipe; 13.2.8's datagen lists a second core).
+    check(
+        "filter round robin augment: an augment core and a clock, shapeless",
+        [(AUGMENT_CORE, 1), ("minecraft:clock", 1)],
+        [(AUGMENT_CORE, every(GRID["tl"])), ("minecraft:clock", every(GRID["mm"]))],
+        FILTER_ROUND_ROBIN_AUGMENT, 1, "minecraft:clock",
+    )
+    # The Redstone Augment: the jar's shaped recipe, redstone torches above and
+    # below an augment core with redstone dust either side (`c:dusts/redstone`
+    # is the redstone item, as the other augments' tags are their items).
+    check(
+        "redstone augment: redstone torches above and below an augment core, redstone dust either side",
+        [
+            ("minecraft:redstone_torch", 2),
+            ("minecraft:redstone", 2),
+            (AUGMENT_CORE, 1),
+        ],
+        [
+            ("minecraft:redstone_torch", every(GRID["tm"], GRID["bm"])),
+            ("minecraft:redstone", every(GRID["ml"], GRID["mr"])),
+            (AUGMENT_CORE, every(GRID["mm"])),
+        ],
+        REDSTONE_AUGMENT, 1, "minecraft:redstone_torch",
+    )
+    empty_control(
+        "redstone augment with a stick where the augment core goes",
+        [
+            ("minecraft:redstone_torch", 2),
+            ("minecraft:redstone", 2),
+            ("minecraft:stick", 1),
+        ],
+        [
+            ("minecraft:redstone_torch", every(GRID["tm"], GRID["bm"])),
+            ("minecraft:redstone", every(GRID["ml"], GRID["mr"])),
+            ("minecraft:stick", every(GRID["mm"])),
+        ],
+    )
+    # The Mimic Augment: the jar's shapeless recipe, an augment core with
+    # obsidian, redstone dust and glowstone dust (`c:obsidians`,
+    # `c:dusts/redstone` and `c:dusts/glowstone` are the vanilla items, as the
+    # other augments' common tags are).
+    check(
+        "mimic augment: an augment core, obsidian, redstone and glowstone dust, shapeless",
+        [
+            (AUGMENT_CORE, 1),
+            ("minecraft:obsidian", 1),
+            ("minecraft:redstone", 1),
+            ("minecraft:glowstone_dust", 1),
+        ],
+        [
+            (AUGMENT_CORE, every(GRID["tl"])),
+            ("minecraft:obsidian", every(GRID["tm"])),
+            ("minecraft:redstone", every(GRID["ml"])),
+            ("minecraft:glowstone_dust", every(GRID["mm"])),
+        ],
+        MIMIC_AUGMENT, 1, "minecraft:obsidian",
+    )
+    empty_control(
+        "mimic augment with a stick where the obsidian goes",
+        [
+            (AUGMENT_CORE, 1),
+            ("minecraft:stick", 1),
+            ("minecraft:redstone", 1),
+            ("minecraft:glowstone_dust", 1),
+        ],
+        [
+            (AUGMENT_CORE, every(GRID["tl"])),
+            ("minecraft:stick", every(GRID["tm"])),
+            ("minecraft:redstone", every(GRID["ml"])),
+            ("minecraft:glowstone_dust", every(GRID["mm"])),
+        ],
+    )
+    # The Pickup Delay Augment: the 13.2.7 jar's shapeless recipe, an augment
+    # core with a slime ball (`c:slimeballs` is the slime ball, as the other
+    # augments' common tags are their vanilla items).
+    check(
+        "pickup delay augment: an augment core and a slime ball, shapeless",
+        [(AUGMENT_CORE, 1), ("minecraft:slime_ball", 1)],
+        [
+            (AUGMENT_CORE, every(GRID["tl"])),
+            ("minecraft:slime_ball", every(GRID["mm"])),
+        ],
+        PICKUP_DELAY_AUGMENT, 1, AUGMENT_CORE,
+    )
+    empty_control(
+        "pickup delay augment with a stick where the slime ball goes",
+        [(AUGMENT_CORE, 1), ("minecraft:stick", 1)],
+        [
+            (AUGMENT_CORE, every(GRID["tl"])),
+            ("minecraft:stick", every(GRID["mm"])),
+        ],
+    )
+    # The Fast Pickup Augment: the 13.2.7 jar's shapeless recipe, an augment
+    # core with a fishing rod.
+    check(
+        "fast pickup augment: an augment core and a fishing rod, shapeless",
+        [(AUGMENT_CORE, 1), ("minecraft:fishing_rod", 1)],
+        [
+            (AUGMENT_CORE, every(GRID["tl"])),
+            ("minecraft:fishing_rod", every(GRID["mm"])),
+        ],
+        FAST_PICKUP_AUGMENT, 1, AUGMENT_CORE,
+    )
+    empty_control(
+        "fast pickup augment with a stick where the fishing rod goes",
+        [(AUGMENT_CORE, 1), ("minecraft:stick", 1)],
+        [
+            (AUGMENT_CORE, every(GRID["tl"])),
+            ("minecraft:stick", every(GRID["mm"])),
+        ],
+    )
+    # The XP Vacuum Augment: the 13.2.7 jar's shapeless recipe, an augment core
+    # with soul sand.
+    check(
+        "xp vacuum augment: an augment core and soul sand, shapeless",
+        [(AUGMENT_CORE, 1), ("minecraft:soul_sand", 1)],
+        [
+            (AUGMENT_CORE, every(GRID["tl"])),
+            ("minecraft:soul_sand", every(GRID["mm"])),
+        ],
+        XP_VACUUM_AUGMENT, 1, AUGMENT_CORE,
+    )
+    empty_control(
+        "xp vacuum augment with a stick where the soul sand goes",
+        [(AUGMENT_CORE, 1), ("minecraft:stick", 1)],
+        [
+            (AUGMENT_CORE, every(GRID["tl"])),
+            ("minecraft:stick", every(GRID["mm"])),
+        ],
+    )
+    # The Pushing Augment: the 13.2.7 jar's shaped recipe, a piston either side
+    # of an augment core.
+    check(
+        "pushing augment: pistons either side of an augment core, shaped",
+        [(AUGMENT_CORE, 1), ("minecraft:piston", 2)],
+        [
+            ("minecraft:piston", every(GRID["tl"], GRID["tr"])),
+            (AUGMENT_CORE, every(GRID["tm"])),
+        ],
+        PUSHING_AUGMENT, 1, AUGMENT_CORE,
+    )
+    empty_control(
+        "pushing augment with a stick where the augment core goes",
+        [("minecraft:piston", 2), ("minecraft:stick", 1)],
+        [
+            ("minecraft:piston", every(GRID["tl"], GRID["tr"])),
+            ("minecraft:stick", every(GRID["tm"])),
+        ],
     )
     # The Void Module is the jar's one shapeless recipe whose ingredient leaves a
     # bucket behind: a blank module and a lava bucket. The bucket is the vanilla
@@ -630,6 +793,29 @@ def main() -> int:
         ],
         FLUID2_MODULE, 4, FLUID_MODULE,
     )
+    # The Activator Module: the jar's shaped recipe — redstone, lever,
+    # redstone over dispenser, blank module, dispenser over redstone,
+    # quartz, redstone (`c:gems/quartz` carried as minecraft:quartz,
+    # `c:dusts/redstone` as minecraft:redstone).
+    check(
+        "activator module: redstone and lever over dispensers and a blank module over redstone and quartz, shaped",
+        [
+            ("minecraft:redstone", 4),
+            ("minecraft:lever", 1),
+            ("minecraft:dispenser", 2),
+            (BLANK, 1),
+            ("minecraft:quartz", 1),
+        ],
+        [
+            ("minecraft:redstone",
+             every(GRID["tl"], GRID["tr"], GRID["bl"], GRID["br"])),
+            ("minecraft:lever", every(GRID["tm"])),
+            ("minecraft:dispenser", every(GRID["ml"], GRID["mr"])),
+            (BLANK, every(GRID["mm"])),
+            ("minecraft:quartz", every(GRID["bm"])),
+        ],
+        ACTIVATOR_MODULE, 1, "minecraft:redstone",
+    )
 
     # --- controls: a wrong ingredient leaves the result empty ----------------
     empty_control(
@@ -645,6 +831,24 @@ def main() -> int:
             ("minecraft:stick",
              every(GRID["tm"], GRID["ml"], GRID["mr"], GRID["bm"])),
             (BLANK, every(GRID["mm"])),
+        ],
+    )
+    empty_control(
+        "activator module with a stick where the lever goes",
+        [
+            ("minecraft:redstone", 4),
+            ("minecraft:stick", 1),
+            ("minecraft:dispenser", 2),
+            (BLANK, 1),
+            ("minecraft:quartz", 1),
+        ],
+        [
+            ("minecraft:redstone",
+             every(GRID["tl"], GRID["tr"], GRID["bl"], GRID["br"])),
+            ("minecraft:stick", every(GRID["tm"])),
+            ("minecraft:dispenser", every(GRID["ml"], GRID["mr"])),
+            (BLANK, every(GRID["mm"])),
+            ("minecraft:quartz", every(GRID["bm"])),
         ],
     )
     empty_control(
@@ -914,13 +1118,133 @@ def main() -> int:
             ("minecraft:prismarine_shard", every(GRID["mm"])),
         ],
     )
+    # The smart filters: the Bulk Item Filter is the base the other four are
+    # made from, so it is the one that unblocks the Regex and Mod Filter
+    # recipes the previous slice had to leave uncraftable.
+    check(
+        "bulk item filter: iron and glass around two blank modules, a diamond between them",
+        [
+            ("minecraft:iron_ingot", 4),
+            ("minecraft:glass", 2),
+            (BLANK, 2),
+            ("minecraft:diamond", 1),
+        ],
+        [
+            ("minecraft:iron_ingot",
+             every(GRID["tl"], GRID["tr"], GRID["bl"], GRID["br"])),
+            ("minecraft:glass", every(GRID["tm"], GRID["bm"])),
+            (BLANK, every(GRID["ml"], GRID["mr"])),
+            ("minecraft:diamond", every(GRID["mm"])),
+        ],
+        BULK_FILTER, 1, "minecraft:diamond",
+    )
+    check(
+        "tag filter: a bulk item filter, paper and black dye, shapeless",
+        [(BULK_FILTER, 1), ("minecraft:paper", 1), ("minecraft:black_dye", 1)],
+        [
+            (BULK_FILTER, every(GRID["tl"])),
+            ("minecraft:paper", every(GRID["mm"])),
+            ("minecraft:black_dye", every(GRID["br"])),
+        ],
+        TAG_FILTER, 1, "minecraft:paper",
+    )
+    check(
+        "regex filter: a bulk item filter and a comparator, shapeless",
+        [(BULK_FILTER, 1), ("minecraft:comparator", 1)],
+        [
+            (BULK_FILTER, every(GRID["tl"])),
+            ("minecraft:comparator", every(GRID["mm"])),
+        ],
+        REGEX_FILTER, 1, "minecraft:comparator",
+    )
+    check(
+        "mod filter: a bulk item filter, a repeater and a redstone torch, shapeless",
+        [(BULK_FILTER, 1), ("minecraft:repeater", 1), ("minecraft:redstone_torch", 1)],
+        [
+            (BULK_FILTER, every(GRID["tl"])),
+            ("minecraft:repeater", every(GRID["mm"])),
+            ("minecraft:redstone_torch", every(GRID["br"])),
+        ],
+        MOD_FILTER, 1, "minecraft:repeater",
+    )
+    # The Inspection Filter: the 13.2.7 jar's shaped recipe ("EBE"/" P ") -
+    # spider eyes either side of a bulk item filter, paper below the filter.
+    check(
+        "inspection filter: spider eyes around a bulk item filter over paper, shaped",
+        [
+            ("minecraft:spider_eye", 2),
+            (BULK_FILTER, 1),
+            ("minecraft:paper", 1),
+        ],
+        [
+            ("minecraft:spider_eye", every(GRID["tl"], GRID["tr"])),
+            (BULK_FILTER, every(GRID["tm"])),
+            ("minecraft:paper", every(GRID["mm"])),
+        ],
+        INSPECTION_FILTER, 1, BULK_FILTER,
+    )
+    empty_control(
+        "bulk item filter with a stick where the diamond goes",
+        [
+            ("minecraft:iron_ingot", 4),
+            ("minecraft:glass", 2),
+            (BLANK, 2),
+            ("minecraft:stick", 1),
+        ],
+        [
+            ("minecraft:iron_ingot",
+             every(GRID["tl"], GRID["tr"], GRID["bl"], GRID["br"])),
+            ("minecraft:glass", every(GRID["tm"], GRID["bm"])),
+            (BLANK, every(GRID["ml"], GRID["mr"])),
+            ("minecraft:stick", every(GRID["mm"])),
+        ],
+    )
+    empty_control(
+        "tag filter with a stick where the black dye goes",
+        [(BULK_FILTER, 1), ("minecraft:paper", 1), ("minecraft:stick", 1)],
+        [
+            (BULK_FILTER, every(GRID["tl"])),
+            ("minecraft:paper", every(GRID["mm"])),
+            ("minecraft:stick", every(GRID["br"])),
+        ],
+    )
+    empty_control(
+        "regex filter with a stick where the comparator goes",
+        [(BULK_FILTER, 1), ("minecraft:stick", 1)],
+        [
+            (BULK_FILTER, every(GRID["tl"])),
+            ("minecraft:stick", every(GRID["mm"])),
+        ],
+    )
+    empty_control(
+        "mod filter with a stick where the repeater goes",
+        [(BULK_FILTER, 1), ("minecraft:stick", 1), ("minecraft:redstone_torch", 1)],
+        [
+            (BULK_FILTER, every(GRID["tl"])),
+            ("minecraft:stick", every(GRID["mm"])),
+            ("minecraft:redstone_torch", every(GRID["br"])),
+        ],
+    )
+    empty_control(
+        "inspection filter with a stick where the spider eyes go",
+        [
+            ("minecraft:stick", 2),
+            (BULK_FILTER, 1),
+            ("minecraft:paper", 1),
+        ],
+        [
+            ("minecraft:stick", every(GRID["tl"], GRID["tr"])),
+            (BULK_FILTER, every(GRID["tm"])),
+            ("minecraft:paper", every(GRID["mm"])),
+        ],
+    )
 
     if failures:
         for line in failures:
             print(f"  FAIL {line}", file=sys.stderr)
         return 1
-    print("  thirty-six carried recipes craft their declared id and count, the grid empties,")
-    print("  each distinctive ingredient is consumed, and twenty-nine wrong-ingredient controls craft nothing")
+    print("  forty-five carried recipes craft their declared id and count, the grid empties,")
+    print("  each distinctive ingredient is consumed, and thirty-seven wrong-ingredient controls craft nothing")
     return 0
 
 

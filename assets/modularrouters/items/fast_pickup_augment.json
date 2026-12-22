@@ -1,0 +1,6 @@
+{
+  "model": {
+    "type": "minecraft:model",
+    "model": "modularrouters:item/fast_pickup_augment"
+  }
+}

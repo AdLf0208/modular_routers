@@ -1,6 +1,6 @@
 id = "modularrouters"
 name = "Modular Routers"
-version = "0.2.26"
+version = "0.2.44"
 description = """A port of Modular Routers for Horizon: a router block entity with nine module slots, five upgrade
 slots and a one-slot buffer that runs its installed modules every 20 ticks — a Puller Mk1 takes an item
 from the container beside it into the buffer, a Puller Mk2 takes from the container you select up to
@@ -20,8 +20,24 @@ the item in its source, a send tops its target up to it, and a vacuum stops fill
 Energy Upgrade gives the router a 50,000 FE buffer (1,000 FE per router tick of transfer) that neighbours
 can fill and drain and an Energy Output Module pushes into the block in its direction, a Fluid Transfer
 Upgrade raises the router's fluid transfer rate by 10 mB/tick (to 400), a Fluid Module Mk1 moves fluid
-between its tank and the block in its direction, and a Fluid Module Mk2 moves it to or from the one
-block you select up to twelve blocks away.
+between its tank and the block in its direction, a Fluid Module Mk2 moves it to or from the one
+block you select up to twelve blocks away, an Activator Module uses the buffer stack as a
+player would on the first solid block in its direction within five blocks (in the air when nothing
+solid is in reach), and a Creative Module mints its filter's saved stacks into the buffer round
+robin, a stack at a time, and a Filter Round Robin Augment makes a module's filter match one entry
+at a time, advancing to the next entry after each successful operation, while a Regex Filter in a
+module's filter slot matches an item's registry path with a regular expression, a Mod Filter
+matches by its namespace, a Bulk Item Filter holds up to fifty-four saved item ids, a Tag
+Filter matches the members of the item tags you list, and an Inspection Filter compares a
+stack's durability, fluid, energy, highest enchantment level or food value against up to six
+saved comparisons, joined match-any or match-all, a Redstone Augment lets a module run by
+its own saved redstone mode (always, low, high, never or pulse) instead of ignoring the signal,
+and a Mimic Augment makes an Extruder Mk2's template frames take their camouflage's light,
+blast resistance and hardness instead of their own, a Pickup Delay Augment makes a Dropper
+or Flinger's thrown stack wait ten ticks per augment before it can be collected, and a
+Fast Pickup Augment lets a Vacuum Module take dropped items that still carry a pickup delay, and an
+XP Vacuum Augment makes a Vacuum Module absorb experience orbs instead of items and turn every whole
+seven points into a Bottle o' Enchanting, keeping the remainder beside the module.
 The router block, its modules, its upgrades, its augments and their models, textures, lang, recipes,
 loot and tags travel in this one package beside the code, so a single .hmod installs both halves."""
 authors = ["Des Herriott", "AdLf0208"]
@@ -38,5 +54,5 @@ capabilities = ["registries"]
 
 [native]
 game = "26.3"
-horizon = "11cd4438f756aa5ed1fb90802dfde0cf7a9e38be"
+horizon = "7ec3f5b46c2cd06bff377e8080bffef3e7edff19"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"

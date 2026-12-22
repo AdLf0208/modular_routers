@@ -18,6 +18,8 @@
     "modularrouters:energy_output_module",
     "modularrouters:energy_distributor_module",
     "modularrouters:fluid_module",
-    "modularrouters:fluid_module_2"
+    "modularrouters:fluid_module_2",
+    "modularrouters:activator_module",
+    "modularrouters:creative_module"
   ]
 }

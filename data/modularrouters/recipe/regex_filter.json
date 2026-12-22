@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    "modularrouters:bulk_item_filter",
+    "minecraft:comparator"
+  ],
+  "result": { "count": 1, "id": "modularrouters:regex_filter" }
+}

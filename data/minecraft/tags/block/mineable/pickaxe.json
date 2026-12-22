@@ -1,5 +1,6 @@
 {
   "values": [
-    "modularrouters:modular_router"
+    "modularrouters:modular_router",
+    "modularrouters:template_frame"
   ]
 }
